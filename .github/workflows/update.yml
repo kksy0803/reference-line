@@ -3,7 +3,7 @@ name: 스캐너 갱신
 on:
   workflow_dispatch:            # 직접 실행 버튼
   schedule:                     # 시간은 UTC 기준 (한국 시간 - 9시간)
-    - cron: "41 5 * * 1-5"      # 평일 14:41
+    - cron: "11 5 * * 1-5"      # 평일 14:11
     - cron: "23 7 * * 1-5"      # 평일 16:23
 
 permissions:
@@ -18,7 +18,7 @@ concurrency:
 jobs:
   update:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 90
     environment:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url }}

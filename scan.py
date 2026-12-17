@@ -9,39 +9,65 @@ TAKE_PROFIT = 4.0     # 화면에 보여 줄 익절 가격 (%)
 STOP_LOSS = 2.0       # 화면에 보여 줄 손절 가격 (%)
 
 MIN_WAIT, MAX_WAIT, GIVE_UP = 5, 60, 5   # 백테스트와 같은 값
-UNIVERSE = 200        # 시가총액 상위 몇 개를 볼 것인가 (500도 가능)
+KOSDAQ_TOP = None     # 코스닥: None이면 전체, 숫자를 쓰면 시가총액 상위 그만큼
+KOSPI_TOP = 200       # 코스피: 시가총액 상위 몇 개 (0이면 제외, None이면 전체)
 INCLUDE_TODAY = True  # 장중에 오늘의 미완성 봉도 포함할 것인가
 
 # ===== 주가 받기 =====
 import json
 import os
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from functools import partial
+import requests
+requests.get = partial(requests.get, timeout=15)     # 응답이 없으면 15초 뒤 포기
 import FinanceDataReader as fdr
 import pandas as pd
 
 now = pd.Timestamp.now(tz="Asia/Seoul").tz_localize(None)
 listing = fdr.StockListing("KRX")
-listing = listing[listing["Market"].astype(str).str.startswith(("KOSPI", "KOSDAQ"))]
 listing = listing[listing["Code"].str.endswith("0") & ~listing["Name"].str.contains("스팩")]
-listing = listing.sort_values("Marcap", ascending=False).head(UNIVERSE)
+listing = listing.sort_values("Marcap", ascending=False)
+market = listing["Market"].astype(str)
+kosdaq = listing[market.str.startswith("KOSDAQ")].iloc[:KOSDAQ_TOP]
+kospi = listing[market.str.startswith("KOSPI")].iloc[:KOSPI_TOP]
+INFO = {}
+for label, table in [("코스닥", kosdaq), ("코스피", kospi)]:
+    for row in table.to_dict("records"):
+        dept = str(row.get("Dept", ""))
+        warn = next((w for w in ["관리종목", "투자주의환기"] if w in dept), "")
+        INFO[row["Code"]] = (str(row["Name"]), label, warn)
+print(f"검사할 종목: 코스닥 {len(kosdaq)}개, 코스피 {len(kospi)}개")
 
-data, failed = {}, 0
-for n, (stock_code, name) in enumerate(zip(listing["Code"], listing["Name"]), 1):
-    try:
-        df = fdr.DataReader(stock_code, (now - pd.Timedelta(days=500)).strftime("%Y-%m-%d"))
-        df = df[(df["Open"] > 0) & (df["Volume"] > 0)]
-        if not INCLUDE_TODAY and now.hour < 16:
-            df = df[df.index < now.normalize()]
-        if len(df) > 80:
-            data[stock_code] = (name, df)
-    except Exception:
-        failed += 1
-    time.sleep(0.1)
-    if n % 50 == 0:
-        print(f"{n}/{len(listing)}")
-if len(data) < len(listing) * 0.7:   # 많이 빠졌으면 멈춤 → 이전 화면이 그대로 남음
-    raise RuntimeError(f"주가를 충분히 받지 못했습니다 ({len(data)}/{len(listing)})")
-print(f"사용할 종목 {len(data)}개, 받지 못한 종목 {failed}개")
+def load(stock_code):
+    for attempt in range(2):                         # 실패하면 한 번 더 시도
+        try:
+            time.sleep(0.2)                          # 서버에 무리를 주지 않도록 쉼
+            df = fdr.DataReader(stock_code, (now - pd.Timedelta(days=500)).strftime("%Y-%m-%d"))
+            if len(df) == 0:
+                return None
+            df = df[(df["Open"] > 0) & (df["Volume"] > 0)]
+            if not INCLUDE_TODAY and now.hour < 16:
+                df = df[df.index < now.normalize()]
+            return df
+        except Exception:
+            time.sleep(1)
+    return None
+
+data, received = {}, 0
+with ThreadPoolExecutor(max_workers=4) as pool:      # 4개씩 동시에 받기
+    jobs = {pool.submit(load, stock_code): stock_code for stock_code in INFO}
+    for n, job in enumerate(as_completed(jobs), 1):
+        df = job.result()
+        if df is not None:
+            received += 1
+            if len(df) > 80:                         # 상장한 지 얼마 안 된 종목은 제외
+                data[jobs[job]] = df
+        if n % 200 == 0:
+            print(f"{n}/{len(INFO)}")
+if received < len(INFO) * 0.7:   # 많이 빠졌으면 멈춤 → 이전 화면이 그대로 남음
+    raise RuntimeError(f"주가를 충분히 받지 못했습니다 ({received}/{len(INFO)})")
+print(f"사용할 종목 {len(data)}개, 받지 못한 종목 {len(INFO) - received}개")
 
 # ===== 단계 판단 =====
 def current_stage(df):
@@ -78,9 +104,10 @@ def current_stage(df):
                 result = None                        # 오늘이 새 기준봉이면 기다림부터 다시 시작
     return result
 
-last_day = max(df.index[-1] for _, df in data.values())
+last_day = max(df.index[-1] for df in data.values())
 items = []
-for stock_code, (name, df) in data.items():
+for stock_code, df in data.items():
+    name, market_name, warn = INFO[stock_code]
     if df.index[-1] != last_day:                     # 거래정지 등으로 최신 봉이 없는 종목 제외
         continue
     found = current_stage(df)
@@ -90,10 +117,11 @@ for stock_code, (name, df) in data.items():
     start = max(0, ref - 8)
     bars = df[["Open", "High", "Low", "Close"]].iloc[start:].astype(float).round(2).values.tolist()
     c = df["Close"]
-    items.append({"code": stock_code, "name": str(name), "stage": stage, "price": float(c.iloc[-1]),
+    items.append({"code": stock_code, "name": name, "market": market_name, "warn": warn, "stage": stage, "price": float(c.iloc[-1]),
                   "change": float((c.iloc[-1] / c.iloc[-2] - 1) * 100), "line": float(c.iloc[ref]),
                   "above": float(above), "refDay": df.index[ref].strftime("%m/%d"),
                   "vol": float(df["Volume"].iloc[-1] / df["Volume"].iloc[-21:-1].mean()),
+                  "money": float(c.iloc[-1] * df["Volume"].iloc[-1]),   # 거래대금(대략)
                   "bars": bars, "ref": ref - start, "first": None if first is None else first - start})
 items.sort(key=lambda x: abs(x["above"]))            # 기준선에 가까운 순서
 
@@ -112,7 +140,7 @@ PAGE = r'''<!DOCTYPE html>
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 -apple-system,"Apple SD Gothic Neo","Malgun Gothic","Noto Sans KR",sans-serif;font-variant-numeric:tabular-nums;word-break:keep-all}
 main{max-width:1160px;margin:auto;padding:20px 16px 48px}h1{font-size:24px;margin:0}
 .sub{color:var(--sub);margin:2px 0 14px}.warn{background:var(--warn);color:var(--warnink);padding:10px 12px;border-radius:8px;margin-bottom:14px}
-.bar{position:sticky;top:0;z-index:1;background:var(--bg);padding:8px 0 10px}
+.bar{background:var(--bg);padding:8px 0 10px}
 .tabs{display:flex;flex-wrap:wrap;gap:8px}button{font:inherit;min-height:44px;padding:6px 14px;border-radius:8px;border:1px solid var(--rule);background:var(--card);color:var(--ink);cursor:pointer}
 button[aria-pressed=true]{background:var(--pick);color:var(--pickink);border-color:var(--pick);font-weight:700}
 button:focus-visible,input:focus-visible,a:focus-visible{outline:3px solid var(--down);outline-offset:2px}
@@ -122,11 +150,11 @@ article{background:var(--card);border:1px solid var(--rule);border-radius:10px;p
 .top{display:flex;justify-content:space-between;gap:10px;align-items:baseline}h2{font-size:18px;margin:0}h2 a{color:inherit;text-underline-offset:3px;text-decoration-color:var(--rule)}
 .code{color:var(--sub);font-size:13px}.price{text-align:right;font-weight:700;white-space:nowrap}.u{color:var(--up)}.d{color:var(--down)}
 svg{display:block;width:100%;height:auto;margin:8px 0}dl{display:grid;grid-template-columns:1fr 1fr;gap:4px 14px;margin:0}dl div{display:flex;justify-content:space-between;border-top:1px solid var(--rule);padding-top:4px}
-dt{color:var(--sub);font-size:13px}dd{margin:0;font-weight:600;font-size:14px}.none{padding:30px 0;color:var(--sub)}footer{color:var(--sub);font-size:13px;margin-top:26px;border-top:1px solid var(--rule);padding-top:12px}
+dt{color:var(--sub);font-size:13px}dd{margin:0;font-weight:600;font-size:14px}.f{margin-top:8px}.f button{min-height:40px;padding:4px 12px;font-size:14px}.bad{display:inline-block;margin-left:6px;padding:0 6px;border-radius:4px;background:var(--warn);color:var(--warnink);font-size:12px;font-weight:700}#more[hidden]{display:none}#more:not([hidden]){display:block;margin:18px auto 0}.none{padding:30px 0;color:var(--sub)}footer{color:var(--sub);font-size:13px;margin-top:26px;border-top:1px solid var(--rule);padding-top:12px}
 </style></head><body><main>
 <h1>기준선 스캐너</h1><p class="sub" id="sub"></p><div id="warn"></div>
-<div class="bar"><div class="tabs" id="tabs"></div><input id="q" type="search" placeholder="종목 이름이나 코드 찾기" aria-label="종목 찾기"></div>
-<p id="what" aria-live="polite"></p><section id="list"></section>
+<div class="bar"><div class="tabs" id="tabs"></div><div class="tabs f" id="filters"></div><input id="q" type="search" placeholder="종목 이름이나 코드 찾기" aria-label="종목 찾기"></div>
+<p id="what" aria-live="polite"></p><section id="list"></section><button id="more" hidden></button>
 <footer>조건에 맞는 모양을 찾아 줄 뿐, 매수 추천이 아닙니다. 주문 전에 증권사 앱에서 현재가와 공시를 확인하세요.</footer>
 </main><script>
 const D=__DATA__;
@@ -135,6 +163,7 @@ const S=[["buy","조건 충족",`기준선 위에서 ${D.rule.streak}일 이상 
 ["high","돌파 후 높음",`연속으로 넘었지만 기준선보다 ${D.rule.above}% 넘게 높은 종목입니다. 내려오는지 지켜보세요.`],
 ["near","접근 중",`아직 넘지 않았고, 기준선까지 ${D.rule.near}% 이내로 남은 종목입니다.`]];
 const $=id=>document.getElementById(id),won=n=>Math.round(n).toLocaleString("ko-KR")+"원",pct=n=>(n>0?"+":"")+n.toFixed(1)+"%";
+let mk="전체",big=false,lim=40;const ok=x=>(mk==="전체"||x.market===mk)&&(!big||x.money>=1e9);const eok=n=>n>=1e8?Math.round(n/1e8).toLocaleString("ko-KR")+"억 원":"1억 원 미만";
 let cur=(S.find(s=>D.items.some(x=>x.stage===s[0]))||S[0])[0];
 $("sub").textContent=`${D.day} 기준 · ${D.total}개 종목 검사 · 기준봉 +${D.rule.rise}% 이상 양봉`;
 if(D.note){const w=document.createElement("p");w.className="warn";w.textContent=D.note;$("warn").append(w)}
@@ -146,14 +175,15 @@ s+=`<line x1="${X(i)}" x2="${X(i)}" y1="${y(v[1])}" y2="${y(v[2])}" stroke="${c}
 s+=`<line x1="${X(x.ref)}" x2="${W-R+2}" y1="${y(x.line)}" y2="${y(x.line)}" stroke="var(--line)" stroke-dasharray="5 3"/><text x="${W-R+5}" y="${y(x.line)+4}" font-size="11" fill="var(--line)">${Math.round(x.line).toLocaleString()}</text>`;
 const m=(i,t)=>`<text x="${Math.max(18,Math.min(X(i),W-R-14))}" y="${Math.max(10,y(b[i][1])-5)}" font-size="11" font-weight="700" text-anchor="middle" fill="var(--ink)">${t}</text>`;
 s+=m(x.ref,"기준봉");if(x.first!=null&&x.first-x.ref>6)s+=m(x.first,"돌파");return s+"</svg>"}
-function draw(){const q=$("q").value.trim().toLowerCase();$("tabs").replaceChildren(...S.map(s=>{const n=D.items.filter(x=>x.stage===s[0]).length,e=el("button","",`${s[1]} ${n}`);e.setAttribute("aria-pressed",!q&&s[0]===cur);e.onclick=()=>{cur=s[0];$("q").value="";draw()};return e}));
-const it=D.items.filter(x=>q?(x.name+x.code).toLowerCase().includes(q):x.stage===cur);
-$("what").textContent=q?`검색 결과 ${it.length}개 (네 단계에 있는 종목만 나옵니다)`:S.find(s=>s[0]===cur)[2];
-$("list").replaceChildren(...(it.length?it.map(x=>{const c=el("article"),t=el("div","top"),l=el("div"),h=el("h2"),a=el("a","",x.name);a.href="https://finance.naver.com/item/main.naver?code="+x.code;a.target="_blank";a.rel="noopener";h.append(a);l.append(h,el("span","code",x.code+(q?" · "+S.find(s=>s[0]===x.stage)[1]:"")));
+function draw(){const q=$("q").value.trim().toLowerCase();$("tabs").replaceChildren(...S.map(s=>{const n=D.items.filter(x=>ok(x)&&x.stage===s[0]).length,e=el("button","",`${s[1]} ${n}`);e.setAttribute("aria-pressed",!q&&s[0]===cur);e.onclick=()=>{cur=s[0];lim=40;$("q").value="";draw()};return e}));
+const fb=(t,on,f)=>{const e=el("button","",t);e.setAttribute("aria-pressed",on);e.onclick=()=>{f();lim=40;draw()};return e};$("filters").replaceChildren(...["전체","코스닥","코스피"].filter(m=>m==="전체"||D.items.some(x=>x.market===m)).map(m=>fb(m,mk===m,()=>mk=m)),fb("거래대금 10억 이상만",big,()=>big=!big));
+const it=D.items.filter(x=>ok(x)&&(q?(x.name+x.code).toLowerCase().includes(q):x.stage===cur));$("more").hidden=it.length<=lim;$("more").textContent=`더 보기 (${it.length-lim}개 남음)`;
+$("what").textContent=q?`검색 결과 ${it.length}개 (네 단계에 있고 위 필터에 맞는 종목만 나옵니다)`:S.find(s=>s[0]===cur)[2];
+$("list").replaceChildren(...(it.length?it.slice(0,lim).map(x=>{const c=el("article"),t=el("div","top"),l=el("div"),h=el("h2"),a=el("a","",x.name);a.href="https://finance.naver.com/item/main.naver?code="+x.code;a.target="_blank";a.rel="noopener";h.append(a);l.append(h,el("span","code",x.code+" · "+x.market+(q?" · "+S.find(s=>s[0]===x.stage)[1]:"")));if(x.warn)l.append(el("span","bad",x.warn));
 const p=el("div","price",won(x.price));p.append(el("div",x.change>0?"u":x.change<0?"d":"",pct(x.change)));t.append(l,p);const g=el("div");g.innerHTML=chart(x);const dl=el("dl");
-const f=[["기준선",won(x.line)],["기준선 대비",pct(x.above)],["기준봉",x.refDay],["거래량(20일 평균)",x.vol.toFixed(1)+"배"]];if(x.stage==="buy")f.push([`+${D.rule.take}% 가격`,won(x.price*(1+D.rule.take/100))],[`-${D.rule.stop}% 가격`,won(x.price*(1-D.rule.stop/100))]);
-f.forEach(([k,v])=>{const d=el("div");d.append(el("dt","",k),el("dd","",v));dl.append(d)});c.append(t,g,dl);return c}):[el("p","none",q?"찾는 종목이 없습니다.":"오늘은 이 단계에 있는 종목이 없습니다. 다른 단계를 눌러 보세요.")]))}
-$("q").oninput=draw;draw();
+const f=[["기준선",won(x.line)],["기준선 대비",pct(x.above)],["기준봉",x.refDay],["거래량(20일 평균)",x.vol.toFixed(1)+"배"],["거래대금",eok(x.money)]];if(x.stage==="buy")f.push([`+${D.rule.take}% 가격`,won(x.price*(1+D.rule.take/100))],[`-${D.rule.stop}% 가격`,won(x.price*(1-D.rule.stop/100))]);
+f.forEach(([k,v])=>{const d=el("div");d.append(el("dt","",k),el("dd","",v));dl.append(d)});c.append(t,g,dl);return c}):[el("p","none",q?"찾는 종목이 없습니다.":"이 조건에 맞는 종목이 없습니다. 다른 단계나 필터를 눌러 보세요.")]))}
+$("q").oninput=()=>{lim=40;draw()};$("more").onclick=()=>{lim+=40;draw()};draw();
 </script></body></html>
 '''
 
