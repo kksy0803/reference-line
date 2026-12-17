@@ -69,6 +69,50 @@ if received < len(INFO) * 0.7:   # 많이 빠졌으면 멈춤 → 이전 화면�
     raise RuntimeError(f"주가를 충분히 받지 못했습니다 ({received}/{len(INFO)})")
 print(f"사용할 종목 {len(data)}개, 받지 못한 종목 {len(INFO) - received}개")
 
+# ===== 섹터 나누기 =====
+# 업종 이름에 이 글자가 있으면 그 섹터로 분류 (위에서부터 먼저 맞는 것)
+BY_INDUSTRY = [
+    ("제약·바이오", ["의약", "자연과학"]), ("의료기기", ["의료용 기기"]),
+    ("반도체", ["반도체"]), ("2차전지", ["이차전지"]),
+    ("자동차", ["자동차"]), ("조선·항공·방산", ["선박", "항공기", "무기", "운송장비"]),
+    ("통신·네트워크", ["통신 및 방송 장비", "전기 통신업"]),
+    ("전력·전기장비", ["전동기", "전기장비", "케이블", "조명장치", "전기업"]),
+    ("전자부품·디스플레이", ["전자부품", "컴퓨터 및 주변장치", "영상 및 음향기기", "사진장비", "가정용 기기", "마그네틱"]),
+    ("게임·콘텐츠·광고", ["영화", "텔레비전", "오디오물", "창작", "광고", "출판업", "기록매체", "스포츠", "오락"]),
+    ("건설·건자재", ["건설", "건축", "공사업", "시멘트", "유리", "비금속 광물", "요업", "목재", "나무", "부동산", "구조용 금속"]),
+    ("철강·금속", ["철강", "비철금속", "금속 가공", "금속 주조"]),
+    ("화학·소재", ["화학", "플라스틱", "고무", "석유", "섬유제품", "직물", "펄프", "종이", "비료"]),
+    ("금융·지주", ["금융", "신탁", "은행", "보험", "회사 본부"]),
+    ("기계·장비", ["기계", "측정"]),
+    ("음식료", ["식품", "음료", "식료품", "사료", "육류", "수산물", "과실", "곡물", "유지", "작물", "담배", "농·축산물"]),
+    ("의류·생활·유통", ["의복", "의류", "섬유", "가죽", "신발", "가구", "생활용품", "도매업", "소매업", "중개업", "귀금속", "그외 기타 제품", "운동"]),
+    ("소프트웨어·인터넷", ["인터넷", "프로그래밍", "정보 서비스"]),
+]
+# 주요 제품에 이 글자가 있으면 더 정확한 섹터로 바꿈 (가장 먼저 적힌 제품을 따름)
+BY_PRODUCT = {"반도체": "반도체", "웨이퍼": "반도체", "2차전지": "2차전지", "이차전지": "2차전지", "리튬": "2차전지",
+              "로봇": "로봇", "디스플레이": "전자부품·디스플레이", "LCD": "전자부품·디스플레이", "OLED": "전자부품·디스플레이",
+              "화장품": "화장품", "게임": "게임·콘텐츠·광고", "의료기기": "의료기기", "의약": "제약·바이오"}
+KEEP = {"제약·바이오", "의료기기", "반도체", "2차전지", "자동차", "조선·항공·방산", "게임·콘텐츠·광고", "금융·지주", "음식료"}
+
+def to_sector(industry, product):
+    if "소프트웨어" in industry:                     # '전자부품, 컴퓨터...' 같은 이름과 섞이지 않게 먼저 확인
+        sector = "소프트웨어·인터넷"
+    else:
+        sector = next((s for s, words in BY_INDUSTRY if any(w in industry for w in words)), "기타 서비스")
+    if sector in KEEP:
+        return sector
+    found = [(product.find(w), s) for w, s in BY_PRODUCT.items() if w in product[:20]]   # 앞쪽에 적힌 대표 제품만
+    return min(found)[1] if found else sector
+
+SECTOR = {}
+try:
+    desc = fdr.StockListing("KRX-DESC").fillna("")
+    columns = ("Industry", "Products") if "Products" in desc.columns else ("Sector", "Industry")
+    for code, industry, product in zip(desc["Code"], desc[columns[0]].astype(str), desc[columns[1]].astype(str)):
+        SECTOR[code] = (to_sector(industry, product), industry, product)
+except Exception as e:
+    print("업종 정보를 받지 못해 '분류 없음'으로 표시합니다:", type(e).__name__)
+
 # ===== 단계 판단 =====
 def current_stage(df):
     o, c = df["Open"].to_numpy(), df["Close"].to_numpy()
@@ -107,7 +151,8 @@ for stock_code, df in data.items():
     start = max(0, ref - 8)
     bars = df[["Open", "High", "Low", "Close"]].iloc[start:].astype(float).round(2).values.tolist()
     c = df["Close"]
-    items.append({"code": stock_code, "name": name, "market": market_name, "warn": warn, "stage": stage, "price": float(c.iloc[-1]),
+    sector, industry, product = SECTOR.get(stock_code, ("분류 없음", "", ""))
+    items.append({"code": stock_code, "sector": sector, "industry": industry, "product": product[:60], "name": name, "market": market_name, "warn": warn, "stage": stage, "price": float(c.iloc[-1]),
                   "change": float((c.iloc[-1] / c.iloc[-2] - 1) * 100), "line": float(c.iloc[ref]),
                   "above": float(above), "wait": len(df) - 1 - ref, "refDay": df.index[ref].strftime("%m/%d"),
                   "vol": float(df["Volume"].iloc[-1] / df["Volume"].iloc[-21:-1].mean()),
@@ -118,7 +163,8 @@ items.sort(key=lambda x: abs(x["above"]))            # 기준선에 가까운 �
 labels = {"buy": "첫 돌파 (2% 이내)", "over": "첫 돌파 (2% 초과)", "near": "돌파 직전"}
 print(f"기준일 {last_day.date()}")
 for key, label in labels.items():
-    print(f"{label}: {sum(x['stage'] == key for x in items)}개")
+    found = pd.Series([x["sector"] for x in items if x["stage"] == key], dtype=object).value_counts()
+    print(f"{label}: {found.sum()}개  " + ", ".join(f"{k} {v}" for k, v in found.items()))
 
 # ===== 화면 만들기 =====
 PAGE = r'''<!DOCTYPE html>
@@ -140,10 +186,10 @@ article{background:var(--card);border:1px solid var(--rule);border-radius:10px;p
 .top{display:flex;justify-content:space-between;gap:10px;align-items:baseline}h2{font-size:18px;margin:0}h2 a{color:inherit;text-underline-offset:3px;text-decoration-color:var(--rule)}
 .code{color:var(--sub);font-size:13px}.price{text-align:right;font-weight:700;white-space:nowrap}.u{color:var(--up)}.d{color:var(--down)}
 svg{display:block;width:100%;height:auto;margin:8px 0}dl{display:grid;grid-template-columns:1fr 1fr;gap:4px 14px;margin:0}dl div{display:flex;justify-content:space-between;border-top:1px solid var(--rule);padding-top:4px}
-dt{color:var(--sub);font-size:13px}dd{margin:0;font-weight:600;font-size:14px}.f{margin-top:8px}.f button{min-height:40px;padding:4px 12px;font-size:14px}.bad{display:inline-block;margin-left:6px;padding:0 6px;border-radius:4px;background:var(--warn);color:var(--warnink);font-size:12px;font-weight:700}#more[hidden]{display:none}#more:not([hidden]){display:block;margin:18px auto 0}.none{padding:30px 0;color:var(--sub)}footer{color:var(--sub);font-size:13px;margin-top:26px;border-top:1px solid var(--rule);padding-top:12px}
+dt{color:var(--sub);font-size:13px}dd{margin:0;font-weight:600;font-size:14px}.f{margin-top:8px}.f button{min-height:40px;padding:4px 12px;font-size:14px}.bad{display:inline-block;margin-left:6px;padding:0 6px;border-radius:4px;background:var(--warn);color:var(--warnink);font-size:12px;font-weight:700}@media(max-width:600px){#sectors{flex-wrap:nowrap;overflow-x:auto;padding-bottom:4px}#sectors button{flex:none}}#more[hidden]{display:none}#more:not([hidden]){display:block;margin:18px auto 0}.sec{grid-column:1/-1;font-size:17px;margin:12px 0 -4px;padding-bottom:6px;border-bottom:2px solid var(--ink)}.sec small{color:var(--sub);font-weight:400;font-size:14px;margin-left:6px}.biz{color:var(--sub);font-size:13px;margin:6px 0 0}.none{padding:30px 0;color:var(--sub)}footer{color:var(--sub);font-size:13px;margin-top:26px;border-top:1px solid var(--rule);padding-top:12px}
 </style></head><body><main>
 <h1>기준선 스캐너</h1><p class="sub" id="sub"></p><div id="warn"></div>
-<div class="bar"><div class="tabs" id="tabs"></div><div class="tabs f" id="filters"></div><input id="q" type="search" placeholder="종목 이름이나 코드 찾기" aria-label="종목 찾기"></div>
+<div class="bar"><div class="tabs" id="tabs"></div><div class="tabs f" id="filters"></div><div class="tabs f" id="sectors" aria-label="섹터"></div><input id="q" type="search" placeholder="종목 이름이나 코드 찾기" aria-label="종목 찾기"></div>
 <p id="what" aria-live="polite"></p><section id="list"></section><button id="more" hidden></button>
 <footer>조건에 맞는 모양을 찾아 줄 뿐, 매수 추천이 아닙니다. 주문 전에 증권사 앱에서 현재가와 공시를 확인하세요.</footer>
 </main><script>
@@ -152,7 +198,7 @@ const S=[["buy",`첫 돌파 ${D.rule.above}% 이내`,`기준봉 이후 처음으
 ["over",`첫 돌파 ${D.rule.above}% 초과`,`처음으로 기준선을 넘었지만, 이미 ${D.rule.above}%보다 높이 올라간 종목입니다.`],
 ["near","돌파 직전",`아직 종가가 한 번도 기준선을 넘지 못했고, 기준선까지 ${D.rule.near}% 이내로 남은 종목입니다.`]];
 const $=id=>document.getElementById(id),won=n=>Math.round(n).toLocaleString("ko-KR")+"원",pct=n=>(n>0?"+":"")+n.toFixed(1)+"%";
-let mk="전체",big=false,lim=40;const ok=x=>(mk==="전체"||x.market===mk)&&(!big||x.money>=1e9);const eok=n=>n>=1e8?Math.round(n/1e8).toLocaleString("ko-KR")+"억 원":"1억 원 미만";
+let mk="전체",big=false,lim=40,sc="";const ok=x=>(mk==="전체"||x.market===mk)&&(!big||x.money>=1e9);const eok=n=>n>=1e8?Math.round(n/1e8).toLocaleString("ko-KR")+"억 원":"1억 원 미만";
 let cur=(S.find(s=>D.items.some(x=>x.stage===s[0]))||S[0])[0];
 $("sub").textContent=`${D.day} 기준 · ${D.total}개 종목 검사 · 기준봉: 최근 ${D.rule.lookback}거래일 안에 +${D.rule.rise}% 이상 오른 양봉 중 아직 넘지 않은 가장 가까운 것`;
 if(D.note){const w=document.createElement("p");w.className="warn";w.textContent=D.note;$("warn").append(w)}
@@ -164,14 +210,17 @@ s+=`<line x1="${X(i)}" x2="${X(i)}" y1="${y(v[1])}" y2="${y(v[2])}" stroke="${c}
 s+=`<line x1="${X(x.ref)}" x2="${W-R+2}" y1="${y(x.line)}" y2="${y(x.line)}" stroke="var(--line)" stroke-dasharray="5 3"/><text x="${W-R+5}" y="${y(x.line)+4}" font-size="11" fill="var(--line)">${Math.round(x.line).toLocaleString()}</text>`;
 const m=(i,t)=>`<text x="${Math.max(18,Math.min(X(i),W-R-14))}" y="${Math.max(10,y(b[i][1])-5)}" font-size="11" font-weight="700" text-anchor="middle" fill="var(--ink)">${t}</text>`;
 s+=m(x.ref,"기준봉");const z=x.line*(1+D.rule.above/100);s+=`<line x1="${X(x.ref)}" x2="${W-R+2}" y1="${y(z)}" y2="${y(z)}" stroke="var(--up)" stroke-dasharray="2 3"/>`;return s+"</svg>"}
-function draw(){const q=$("q").value.trim().toLowerCase();$("tabs").replaceChildren(...S.map(s=>{const n=D.items.filter(x=>ok(x)&&x.stage===s[0]).length,e=el("button","",`${s[1]} ${n}`);e.setAttribute("aria-pressed",!q&&s[0]===cur);e.onclick=()=>{cur=s[0];lim=40;$("q").value="";draw()};return e}));
+function draw(){const q=$("q").value.trim().toLowerCase();$("tabs").replaceChildren(...S.map(s=>{const n=D.items.filter(x=>ok(x)&&x.stage===s[0]).length,e=el("button","",`${s[1]} ${n}`);e.setAttribute("aria-pressed",!q&&s[0]===cur);e.onclick=()=>{cur=s[0];lim=40;sc="";$("q").value="";draw()};return e}));
 const fb=(t,on,f)=>{const e=el("button","",t);e.setAttribute("aria-pressed",on);e.onclick=()=>{f();lim=40;draw()};return e};$("filters").replaceChildren(...["전체","코스닥","코스피"].filter(m=>m==="전체"||D.items.some(x=>x.market===m)).map(m=>fb(m,mk===m,()=>mk=m)),fb("거래대금 10억 이상만",big,()=>big=!big));
-const it=D.items.filter(x=>ok(x)&&(q?(x.name+x.code).toLowerCase().includes(q):x.stage===cur));$("more").hidden=it.length<=lim;$("more").textContent=`더 보기 (${it.length-lim}개 남음)`;
+let it=D.items.filter(x=>ok(x)&&(q?(x.name+x.code).toLowerCase().includes(q):x.stage===cur));
+const cnt={};it.forEach(x=>cnt[x.sector]=(cnt[x.sector]||0)+1);const ord=Object.keys(cnt).sort((a,b)=>cnt[b]-cnt[a]||a.localeCompare(b,"ko"));if(sc&&!cnt[sc])sc="";
+$("sectors").replaceChildren(...(it.length?[fb("모든 섹터",!sc,()=>sc=""),...ord.map(n=>fb(`${n} ${cnt[n]}`,sc===n,()=>sc=n))]:[]));
+if(sc)it=it.filter(x=>x.sector===sc);it=it.slice().sort((a,b)=>ord.indexOf(a.sector)-ord.indexOf(b.sector));let before="";$("more").hidden=it.length<=lim;$("more").textContent=`더 보기 (${it.length-lim}개 남음)`;
 $("what").textContent=q?`검색 결과 ${it.length}개 (세 단계에 있고 위 필터에 맞는 종목만 나옵니다)`:S.find(s=>s[0]===cur)[2];
-$("list").replaceChildren(...(it.length?it.slice(0,lim).map(x=>{const c=el("article"),t=el("div","top"),l=el("div"),h=el("h2"),a=el("a","",x.name);a.href="https://finance.naver.com/item/main.naver?code="+x.code;a.target="_blank";a.rel="noopener";h.append(a);l.append(h,el("span","code",x.code+" · "+x.market+(q?" · "+S.find(s=>s[0]===x.stage)[1]:"")));if(x.warn)l.append(el("span","bad",x.warn));
+$("list").replaceChildren(...(it.length?it.slice(0,lim).flatMap(x=>{const top=[];if(x.sector!==before){before=x.sector;const e=el("h3","sec",x.sector);e.append(el("small","",cnt[x.sector]+"개"));top.push(e)}const c=el("article"),t=el("div","top"),l=el("div"),h=el("h2"),a=el("a","",x.name);a.href="https://finance.naver.com/item/main.naver?code="+x.code;a.target="_blank";a.rel="noopener";h.append(a);l.append(h,el("span","code",x.code+" · "+x.market+(q?" · "+S.find(s=>s[0]===x.stage)[1]:"")));if(x.warn)l.append(el("span","bad",x.warn));
 const p=el("div","price",won(x.price));p.append(el("div",x.change>0?"u":x.change<0?"d":"",pct(x.change)));t.append(l,p);const g=el("div");g.innerHTML=chart(x);const dl=el("dl");
 const f=[["기준선",won(x.line)],[`+${D.rule.above}% 선`,won(x.line*(1+D.rule.above/100))],["기준선 대비",pct(x.above)],["기준봉",`${x.refDay} (${x.wait}일 전)`],["거래량(20일 평균)",x.vol.toFixed(1)+"배"],["거래대금",eok(x.money)]];if(x.stage!=="near")f.push([`+${D.rule.take}% 가격`,won(x.price*(1+D.rule.take/100))],[`-${D.rule.stop}% 가격`,won(x.price*(1-D.rule.stop/100))]);
-f.forEach(([k,v])=>{const d=el("div");d.append(el("dt","",k),el("dd","",v));dl.append(d)});c.append(t,g,dl);return c}):[el("p","none",q?"찾는 종목이 없습니다.":"이 조건에 맞는 종목이 없습니다. 다른 단계나 필터를 눌러 보세요.")]))}
+f.forEach(([k,v])=>{const d=el("div");d.append(el("dt","",k),el("dd","",v));dl.append(d)});c.append(t);if(x.product||x.industry)c.append(el("p","biz",x.product||x.industry));c.append(g,dl);return[...top,c]}):[el("p","none",q?"찾는 종목이 없습니다.":"이 조건에 맞는 종목이 없습니다. 다른 단계나 필터를 눌러 보세요.")]))}
 $("q").oninput=()=>{lim=40;draw()};$("more").onclick=()=>{lim+=40;draw()};draw();
 </script></body></html>
 '''
