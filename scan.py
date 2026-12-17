@@ -74,26 +74,24 @@ def current_stage(df):
     o, c = df["Open"].to_numpy(), df["Close"].to_numpy()
     last = len(df) - 1
 
-    # 1) 최근 LOOKBACK일 안의 기준봉 중 종가가 가장 높은 것 (오늘 봉은 제외)
-    refs = [i for i in range(max(1, last - LOOKBACK), last)
-            if c[i] > o[i] and (c[i] / c[i - 1] - 1) * 100 >= REF_RISE]
-    if not refs:
-        return None
-    ref = max(refs, key=lambda i: (c[i], -i))      # 같은 가격이면 먼저 나온 것
-    above = (c / c[ref] - 1) * 100                   # 날마다 기준선보다 몇 % 높은가
-    now_above = above[last]
+    # 가장 최근 날부터 거꾸로 가며 기준봉 후보를 하나씩 확인 (오늘 봉은 제외)
+    for ref in range(last - 1, max(1, last - LOOKBACK) - 1, -1):
+        if not (c[ref] > o[ref] and (c[ref] / c[ref - 1] - 1) * 100 >= REF_RISE):
+            continue                                 # 기준봉이 아님
+        line = c[ref]
+        if (c[ref + 1:last] > line).any():
+            continue                                 # 어제까지 이미 넘은 기준봉 → 더 이전 것을 찾음
 
-    # 2) 기준봉 다음 날부터 어제까지 종가가 한 번이라도 넘었으면 '처음'이 아님
-    if (above[ref + 1:last] > 0).any():
-        return None
-
-    # 3) 오늘 처음 넘은 양봉인가
-    if now_above > 0:
-        if c[last] > o[last] and last - ref - 1 >= MIN_GAP:
-            return ("buy" if now_above <= MAX_ABOVE else "over", ref, now_above)
-        return None
-    if now_above >= -NEAR:
-        return ("near", ref, now_above)
+        now_above = (c[last] / line - 1) * 100       # 지금 기준선보다 몇 % 높은가
+        if now_above > 0:
+            if last - ref - 1 < MIN_GAP:
+                continue                             # 바로 다음 날 넘은 기준봉 → 더 이전 것을 찾음
+            if c[last] > o[last]:                    # 오늘 처음 넘은 양봉
+                return ("buy" if now_above <= MAX_ABOVE else "over", ref, now_above)
+            return None
+        if now_above >= -NEAR:
+            return ("near", ref, now_above)
+        return None                                  # 가장 가까운 기준선도 아직 멀리 있음
     return None
 
 last_day = max(df.index[-1] for df in data.values())
@@ -156,7 +154,7 @@ const S=[["buy",`첫 돌파 ${D.rule.above}% 이내`,`기준봉 이후 처음으
 const $=id=>document.getElementById(id),won=n=>Math.round(n).toLocaleString("ko-KR")+"원",pct=n=>(n>0?"+":"")+n.toFixed(1)+"%";
 let mk="전체",big=false,lim=40;const ok=x=>(mk==="전체"||x.market===mk)&&(!big||x.money>=1e9);const eok=n=>n>=1e8?Math.round(n/1e8).toLocaleString("ko-KR")+"억 원":"1억 원 미만";
 let cur=(S.find(s=>D.items.some(x=>x.stage===s[0]))||S[0])[0];
-$("sub").textContent=`${D.day} 기준 · ${D.total}개 종목 검사 · 기준봉: 최근 ${D.rule.lookback}거래일 안에 +${D.rule.rise}% 이상 오른 양봉 중 종가가 가장 높은 것`;
+$("sub").textContent=`${D.day} 기준 · ${D.total}개 종목 검사 · 기준봉: 최근 ${D.rule.lookback}거래일 안에 +${D.rule.rise}% 이상 오른 양봉 중 아직 넘지 않은 가장 가까운 것`;
 if(D.note){const w=document.createElement("p");w.className="warn";w.textContent=D.note;$("warn").append(w)}
 function el(t,c,x){const e=document.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=x;return e}
 function chart(x){const W=340,H=180,L=4,R=58,T=20,B=8,b=x.bars,hi=Math.max(...b.map(v=>v[1]),x.line*(1+D.rule.above/100)),lo=Math.min(...b.map(v=>v[2]),x.line),y=v=>T+(hi-v)/(hi-lo||1)*(H-T-B),w=(W-L-R)/b.length,X=i=>L+w*(i+.5);
