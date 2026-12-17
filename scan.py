@@ -6,6 +6,10 @@ LOOKBACK = 30         # 최근 몇 거래일 안에서 기준봉을 찾을 것�
 MIN_GAP = 1           # 기준봉과 돌파 사이에 기준선 아래로 마감한 날이 최소 며칠 있어야 하는가
 MAX_ABOVE = 2.0       # 기준선보다 몇 %까지를 '2% 이내'로 나눌 것인가
 NEAR = 2.0            # 기준선까지 몇 % 이내로 남은 종목을 '돌파 직전'으로 볼 것인가
+LONG_MA = 240         # 세력선: 며칠 이동평균선을 볼 것인가
+QUIET_DAYS = 60       # 세력선: 어제까지 최근 며칠 동안 조용했어야 하는가
+MAX_CROSS = 2.0       # 세력선: 그동안 고가가 선을 최대 몇 %까지 넘어도 되는가
+
 TAKE_PROFIT = 4.0     # 화면에 보여 줄 익절 가격 (%)
 STOP_LOSS = 2.0       # 화면에 보여 줄 손절 가격 (%)
 
@@ -43,7 +47,7 @@ def load(stock_code):
     for attempt in range(2):                         # 실패하면 한 번 더 시도
         try:
             time.sleep(0.2)                          # 서버에 무리를 주지 않도록 쉼
-            df = fdr.DataReader(stock_code, (now - pd.Timedelta(days=150)).strftime("%Y-%m-%d"))
+            df = fdr.DataReader(stock_code, (now - pd.Timedelta(days=int((LONG_MA + QUIET_DAYS) * 1.7))).strftime("%Y-%m-%d"))
             if len(df) == 0:
                 return None
             df = df[(df["Open"] > 0) & (df["Volume"] > 0)]
@@ -138,29 +142,52 @@ def current_stage(df):
         return None                                  # 가장 가까운 기준선도 아직 멀리 있음
     return None
 
+def touch_long_line(df):
+    # 오늘 처음 긴 이동평균선(240일선)에 닿았는지 확인
+    line = df["Close"].rolling(LONG_MA).mean().to_numpy()      # 최근 240일 종가의 평균
+    if len(df) < LONG_MA + QUIET_DAYS:
+        return None                                  # 상장 기간이 짧아 계산할 수 없음
+    high_gap = (df["High"].to_numpy() / line - 1) * 100        # 그날 고가가 선보다 몇 % 높은가
+    past = high_gap[-QUIET_DAYS - 1:-1]              # 어제까지의 60일
+    if high_gap[-1] < 0 or past[-1] >= 0:
+        return None                                  # 오늘 못 닿았거나, 어제도 닿아 있었음
+    if past.max() > MAX_CROSS:
+        return None                                  # 60일 안에 2% 넘게 넘은 적이 있음
+    return line, float(past.max())
+
 last_day = max(df.index[-1] for df in data.values())
 items = []
 for stock_code, df in data.items():
     name, market_name, warn = INFO[stock_code]
     if df.index[-1] != last_day:                     # 거래정지 등으로 최신 봉이 없는 종목 제외
         continue
-    found = current_stage(df)
-    if not found:
-        continue
-    stage, ref, above = found
-    start = max(0, ref - 8)
-    bars = df[["Open", "High", "Low", "Close"]].iloc[start:].astype(float).round(2).values.tolist()
-    c = df["Close"]
+    c, v = df["Close"], df["Volume"]
+    ohlcv = df[["Open", "High", "Low", "Close", "Volume"]].astype(float).round(2)
     sector, industry, product = SECTOR.get(stock_code, ("분류 없음", "", ""))
-    items.append({"code": stock_code, "sector": sector, "industry": industry, "product": product[:60], "name": name, "market": market_name, "warn": warn, "stage": stage, "price": float(c.iloc[-1]),
-                  "change": float((c.iloc[-1] / c.iloc[-2] - 1) * 100), "line": float(c.iloc[ref]),
-                  "above": float(above), "wait": len(df) - 1 - ref, "refDay": df.index[ref].strftime("%m/%d"),
-                  "vol": float(df["Volume"].iloc[-1] / df["Volume"].iloc[-21:-1].mean()),
-                  "money": float(c.iloc[-1] * df["Volume"].iloc[-1]),   # 거래대금(대략)
-                  "bars": bars, "ref": ref - start})
+    base = {"code": stock_code, "name": name, "market": market_name, "warn": warn,
+            "sector": sector, "industry": industry, "product": product[:60],
+            "price": float(c.iloc[-1]), "change": float((c.iloc[-1] / c.iloc[-2] - 1) * 100),
+            "vol": float(v.iloc[-1] / v.iloc[-21:-1].mean()),
+            "money": float(c.iloc[-1] * v.iloc[-1])}      # 거래대금(대략)
+
+    found = current_stage(df)
+    if found:
+        stage, ref, above = found
+        start = max(0, ref - 8)
+        items.append({**base, "stage": stage, "line": float(c.iloc[ref]), "above": float(above),
+                      "wait": len(df) - 1 - ref, "refDay": df.index[ref].strftime("%m/%d"),
+                      "bars": ohlcv.iloc[start:].values.tolist(), "ref": ref - start})
+
+    touched = touch_long_line(df)
+    if touched:
+        line, past_high = touched
+        show = QUIET_DAYS + 1
+        items.append({**base, "stage": "long", "line": float(line[-1]), "above": float((c.iloc[-1] / line[-1] - 1) * 100),
+                      "pastHigh": past_high, "bars": ohlcv.iloc[-show:].values.tolist(),
+                      "ma": [round(float(x), 2) for x in line[-show:]]})
 items.sort(key=lambda x: abs(x["above"]))            # 기준선에 가까운 순서
 
-labels = {"buy": "첫 돌파 (2% 이내)", "over": "첫 돌파 (2% 초과)", "near": "돌파 직전"}
+labels = {"buy": "첫 돌파 (2% 이내)", "over": "첫 돌파 (2% 초과)", "near": "돌파 직전", "long": "세력선"}
 print(f"기준일 {last_day.date()}")
 for key, label in labels.items():
     found = pd.Series([x["sector"] for x in items if x["stage"] == key], dtype=object).value_counts()
@@ -196,17 +223,21 @@ dt{color:var(--sub);font-size:13px}dd{margin:0;font-weight:600;font-size:14px}.f
 const D=__DATA__;
 const S=[["buy",`첫 돌파 ${D.rule.above}% 이내`,`기준봉 이후 처음으로 양봉이 기준선을 넘었고, 아직 기준선 가까이에 있는 종목입니다.`],
 ["over",`첫 돌파 ${D.rule.above}% 초과`,`처음으로 기준선을 넘었지만, 이미 ${D.rule.above}%보다 높이 올라간 종목입니다.`],
-["near","돌파 직전",`아직 종가가 한 번도 기준선을 넘지 못했고, 기준선까지 ${D.rule.near}% 이내로 남은 종목입니다.`]];
+["near","돌파 직전",`아직 종가가 한 번도 기준선을 넘지 못했고, 기준선까지 ${D.rule.near}% 이내로 남은 종목입니다.`],
+["long","세력선",`최근 ${D.rule.quiet}거래일 동안 ${D.rule.ma}일선을 넘지 않았거나 ${D.rule.cross}% 이내로만 걸쳤다가, 오늘 새로 ${D.rule.ma}일선에 닿은 종목입니다.`]];
 const $=id=>document.getElementById(id),won=n=>Math.round(n).toLocaleString("ko-KR")+"원",pct=n=>(n>0?"+":"")+n.toFixed(1)+"%";
 let mk="전체",big=false,lim=40,sc="";const ok=x=>(mk==="전체"||x.market===mk)&&(!big||x.money>=1e9);const eok=n=>n>=1e8?Math.round(n/1e8).toLocaleString("ko-KR")+"억 원":"1억 원 미만";
 let cur=(S.find(s=>D.items.some(x=>x.stage===s[0]))||S[0])[0];
 $("sub").textContent=`${D.day} 기준 · ${D.total}개 종목 검사 · 기준봉: 최근 ${D.rule.lookback}거래일 안에 +${D.rule.rise}% 이상 오른 양봉 중 아직 넘지 않은 가장 가까운 것`;
 if(D.note){const w=document.createElement("p");w.className="warn";w.textContent=D.note;$("warn").append(w)}
 function el(t,c,x){const e=document.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=x;return e}
-function chart(x){const W=340,H=180,L=4,R=58,T=20,B=8,b=x.bars,hi=Math.max(...b.map(v=>v[1]),x.line*(1+D.rule.above/100)),lo=Math.min(...b.map(v=>v[2]),x.line),y=v=>T+(hi-v)/(hi-lo||1)*(H-T-B),w=(W-L-R)/b.length,X=i=>L+w*(i+.5);
-let s=`<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="일봉 차트와 기준선">`;
+const shares=n=>n>=1e8?(n/1e8).toFixed(1)+"억주":n>=1e4?Math.round(n/1e4).toLocaleString("ko-KR")+"만주":Math.round(n).toLocaleString("ko-KR")+"주";
+function chart(x){const W=340,H=180,L=4,R=58,T=20,B=8,VT=192,VH=44,b=x.bars,hi=Math.max(...b.map(v=>v[1]),...(x.ma||[x.line*(1+D.rule.above/100)])),lo=Math.min(...b.map(v=>v[2]),...(x.ma||[x.line])),vm=Math.max(...b.map(v=>v[4]))||1,y=v=>T+(hi-v)/(hi-lo||1)*(H-T-B),w=(W-L-R)/b.length,X=i=>L+w*(i+.5);
+let s=`<svg viewBox="0 0 ${W} ${VT+VH+2}" role="img" aria-label="일봉 차트와 거래량">`;
 b.forEach((v,i)=>{const up=v[3]>=v[0],c=up?"var(--up)":"var(--down)",a=y(Math.max(v[0],v[3])),z=y(Math.min(v[0],v[3]));
-s+=`<line x1="${X(i)}" x2="${X(i)}" y1="${y(v[1])}" y2="${y(v[2])}" stroke="${c}"/><rect x="${X(i)-w*.35}" y="${a}" width="${w*.7}" height="${Math.max(1,z-a)}" fill="${c}"/>`});
+s+=`<line x1="${X(i)}" x2="${X(i)}" y1="${y(v[1])}" y2="${y(v[2])}" stroke="${c}"/><rect x="${X(i)-w*.35}" y="${a}" width="${w*.7}" height="${Math.max(1,z-a)}" fill="${c}"/><rect x="${X(i)-w*.35}" y="${VT+VH*(1-v[4]/vm)}" width="${w*.7}" height="${VH*v[4]/vm}" fill="${c}"/>`});
+s+=`<line x1="${L}" x2="${W-R+2}" y1="${VT+VH}" y2="${VT+VH}" stroke="var(--rule)"/><text x="${W-R+5}" y="${VT+12}" font-size="11" fill="var(--sub)">거래량</text><text x="${W-R+5}" y="${VT+27}" font-size="11" fill="var(--ink)">${shares(b[b.length-1][4])}</text>`;
+if(x.ma)return s+`<polyline points="${x.ma.map((v,i)=>X(i)+","+y(v)).join(" ")}" fill="none" stroke="var(--line)" stroke-width="1.6"/><text x="${W-R+5}" y="${y(x.line)+4}" font-size="11" fill="var(--line)">${Math.round(x.line).toLocaleString()}</text></svg>`;
 s+=`<line x1="${X(x.ref)}" x2="${W-R+2}" y1="${y(x.line)}" y2="${y(x.line)}" stroke="var(--line)" stroke-dasharray="5 3"/><text x="${W-R+5}" y="${y(x.line)+4}" font-size="11" fill="var(--line)">${Math.round(x.line).toLocaleString()}</text>`;
 const m=(i,t)=>`<text x="${Math.max(18,Math.min(X(i),W-R-14))}" y="${Math.max(10,y(b[i][1])-5)}" font-size="11" font-weight="700" text-anchor="middle" fill="var(--ink)">${t}</text>`;
 s+=m(x.ref,"기준봉");const z=x.line*(1+D.rule.above/100);s+=`<line x1="${X(x.ref)}" x2="${W-R+2}" y1="${y(z)}" y2="${y(z)}" stroke="var(--up)" stroke-dasharray="2 3"/>`;return s+"</svg>"}
@@ -216,10 +247,10 @@ let it=D.items.filter(x=>ok(x)&&(q?(x.name+x.code).toLowerCase().includes(q):x.s
 const cnt={};it.forEach(x=>cnt[x.sector]=(cnt[x.sector]||0)+1);const ord=Object.keys(cnt).sort((a,b)=>cnt[b]-cnt[a]||a.localeCompare(b,"ko"));if(sc&&!cnt[sc])sc="";
 $("sectors").replaceChildren(...(it.length?[fb("모든 섹터",!sc,()=>sc=""),...ord.map(n=>fb(`${n} ${cnt[n]}`,sc===n,()=>sc=n))]:[]));
 if(sc)it=it.filter(x=>x.sector===sc);it=it.slice().sort((a,b)=>ord.indexOf(a.sector)-ord.indexOf(b.sector));let before="";$("more").hidden=it.length<=lim;$("more").textContent=`더 보기 (${it.length-lim}개 남음)`;
-$("what").textContent=q?`검색 결과 ${it.length}개 (세 단계에 있고 위 필터에 맞는 종목만 나옵니다)`:S.find(s=>s[0]===cur)[2];
+$("what").textContent=q?`검색 결과 ${it.length}개 (네 단계에 있고 위 필터에 맞는 종목만 나옵니다)`:S.find(s=>s[0]===cur)[2];
 $("list").replaceChildren(...(it.length?it.slice(0,lim).flatMap(x=>{const top=[];if(x.sector!==before){before=x.sector;const e=el("h3","sec",x.sector);e.append(el("small","",cnt[x.sector]+"개"));top.push(e)}const c=el("article"),t=el("div","top"),l=el("div"),h=el("h2"),a=el("a","",x.name);a.href="https://finance.naver.com/item/main.naver?code="+x.code;a.target="_blank";a.rel="noopener";h.append(a);l.append(h,el("span","code",x.code+" · "+x.market+(q?" · "+S.find(s=>s[0]===x.stage)[1]:"")));if(x.warn)l.append(el("span","bad",x.warn));
 const p=el("div","price",won(x.price));p.append(el("div",x.change>0?"u":x.change<0?"d":"",pct(x.change)));t.append(l,p);const g=el("div");g.innerHTML=chart(x);const dl=el("dl");
-const f=[["기준선",won(x.line)],[`+${D.rule.above}% 선`,won(x.line*(1+D.rule.above/100))],["기준선 대비",pct(x.above)],["기준봉",`${x.refDay} (${x.wait}일 전)`],["거래량(20일 평균)",x.vol.toFixed(1)+"배"],["거래대금",eok(x.money)]];if(x.stage!=="near")f.push([`+${D.rule.take}% 가격`,won(x.price*(1+D.rule.take/100))],[`-${D.rule.stop}% 가격`,won(x.price*(1-D.rule.stop/100))]);
+const f=x.ma?[[`${D.rule.ma}일선`,won(x.line)],["현재가 위치",pct(x.above)],[`지난 ${D.rule.quiet}일`,x.pastHigh<0?"닿은 적 없음":`최고 ${pct(x.pastHigh)}`],["거래량(20일 평균)",x.vol.toFixed(1)+"배"],["거래대금",eok(x.money)]]:[["기준선",won(x.line)],[`+${D.rule.above}% 선`,won(x.line*(1+D.rule.above/100))],["기준선 대비",pct(x.above)],["기준봉",`${x.refDay} (${x.wait}일 전)`],["거래량(20일 평균)",x.vol.toFixed(1)+"배"],["거래대금",eok(x.money)]];if(x.stage!=="near"&&!x.ma)f.push([`+${D.rule.take}% 가격`,won(x.price*(1+D.rule.take/100))],[`-${D.rule.stop}% 가격`,won(x.price*(1-D.rule.stop/100))]);
 f.forEach(([k,v])=>{const d=el("div");d.append(el("dt","",k),el("dd","",v));dl.append(d)});c.append(t);if(x.product||x.industry)c.append(el("p","biz",x.product||x.industry));c.append(g,dl);return[...top,c]}):[el("p","none",q?"찾는 종목이 없습니다.":"이 조건에 맞는 종목이 없습니다. 다른 단계나 필터를 눌러 보세요.")]))}
 $("q").oninput=()=>{lim=40;draw()};$("more").onclick=()=>{lim+=40;draw()};draw();
 </script></body></html>
@@ -230,7 +261,7 @@ in_session = last_day == now.normalize() and now.hour < 16
 payload = {
     "day": f"{last_day:%Y-%m-%d} ({now:%m/%d %H:%M} 갱신)", "total": len(data), "items": items,
     "note": f"{now:%H:%M}에 본 장중 가격입니다. 종가가 정해지면 단계가 바뀔 수 있고, 거래량도 아직 하루치가 아닙니다." if in_session else "",
-    "rule": {"rise": REF_RISE, "lookback": LOOKBACK, "above": MAX_ABOVE, "near": NEAR, "take": TAKE_PROFIT, "stop": STOP_LOSS},
+    "rule": {"rise": REF_RISE, "lookback": LOOKBACK, "above": MAX_ABOVE, "near": NEAR, "ma": LONG_MA, "quiet": QUIET_DAYS, "cross": MAX_CROSS, "take": TAKE_PROFIT, "stop": STOP_LOSS},
 }
 page = PAGE.replace("__DATA__", json.dumps(payload, ensure_ascii=False).replace("<", "\\u003c"))
 os.makedirs("public", exist_ok=True)
