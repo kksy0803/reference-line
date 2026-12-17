@@ -1,14 +1,14 @@
 """기준선 스캐너: 주가를 받아 public/index.html 화면을 만듭니다. 계좌와 앱키는 쓰지 않습니다."""
 
 # ===== 기준 정하기 =====
-REF_RISE = 6.0        # 기준봉: 몇 % 이상 오른 양봉인가
-STREAK = 2            # 며칠 연속 기준선 위에서 마감해야 하는가
-MAX_ABOVE = 3.0       # 기준선보다 최대 몇 %까지 높은 것을 '조건 충족'으로 볼 것인가
-NEAR = 3.0            # 기준선까지 몇 % 이내를 '접근 중'으로 볼 것인가
+REF_RISE = 5.5        # 기준봉: 전날 종가보다 몇 % 이상 오른 양봉인가
+LOOKBACK = 30         # 최근 몇 거래일 안에서 기준봉을 찾을 것인가
+MIN_GAP = 1           # 기준봉과 돌파 사이에 기준선 아래로 마감한 날이 최소 며칠 있어야 하는가
+MAX_ABOVE = 2.0       # 기준선보다 몇 %까지를 '2% 이내'로 나눌 것인가
+NEAR = 2.0            # 기준선까지 몇 % 이내로 남은 종목을 '돌파 직전'으로 볼 것인가
 TAKE_PROFIT = 4.0     # 화면에 보여 줄 익절 가격 (%)
 STOP_LOSS = 2.0       # 화면에 보여 줄 손절 가격 (%)
 
-MIN_WAIT, MAX_WAIT, GIVE_UP = 5, 60, 5   # 백테스트와 같은 값
 KOSDAQ_TOP = None     # 코스닥: None이면 전체, 숫자를 쓰면 시가총액 상위 그만큼
 KOSPI_TOP = 200       # 코스피: 시가총액 상위 몇 개 (0이면 제외, None이면 전체)
 INCLUDE_TODAY = True  # 장중에 오늘의 미완성 봉도 포함할 것인가
@@ -43,7 +43,7 @@ def load(stock_code):
     for attempt in range(2):                         # 실패하면 한 번 더 시도
         try:
             time.sleep(0.2)                          # 서버에 무리를 주지 않도록 쉼
-            df = fdr.DataReader(stock_code, (now - pd.Timedelta(days=500)).strftime("%Y-%m-%d"))
+            df = fdr.DataReader(stock_code, (now - pd.Timedelta(days=150)).strftime("%Y-%m-%d"))
             if len(df) == 0:
                 return None
             df = df[(df["Open"] > 0) & (df["Volume"] > 0)]
@@ -61,7 +61,7 @@ with ThreadPoolExecutor(max_workers=4) as pool:      # 4개씩 동시에 받기
         df = job.result()
         if df is not None:
             received += 1
-            if len(df) > 80:                         # 상장한 지 얼마 안 된 종목은 제외
+            if len(df) > LOOKBACK + 10:              # 상장한 지 얼마 안 된 종목은 제외
                 data[jobs[job]] = df
         if n % 200 == 0:
             print(f"{n}/{len(INFO)}")
@@ -72,37 +72,29 @@ print(f"사용할 종목 {len(data)}개, 받지 못한 종목 {len(INFO) - recei
 # ===== 단계 판단 =====
 def current_stage(df):
     o, c = df["Open"].to_numpy(), df["Close"].to_numpy()
-    ref, first, streak = None, None, 0
-    result = None
+    last = len(df) - 1
 
-    for i in range(1, len(df)):
-        result = None
-        bullish = c[i] > o[i]
-        rise = (c[i] / c[i - 1] - 1) * 100
-        if ref is not None:
-            line = c[ref]
-            above = (c[i] / line - 1) * 100
-            if c[i] > line:
-                if streak == 0:
-                    first = i
-                streak += 1
-                valid = MIN_WAIT <= first - ref <= MAX_WAIT and c[first] > o[first]
-                if not valid or streak > max(GIVE_UP, STREAK):
-                    ref, streak = None, 0
-                elif streak >= STREAK and above <= MAX_ABOVE and rise < 29:
-                    result = ("buy", ref, first, above)
-                    ref, streak = None, 0            # 신호가 난 기준선은 사용 완료
-                else:
-                    result = ("first" if streak < STREAK else "high", ref, first, above)
-            elif streak > 0 or i - ref >= MAX_WAIT:
-                ref, streak = None, 0
-            elif above >= -NEAR and i + 1 - ref >= MIN_WAIT:
-                result = ("near", ref, None, above)
-        if streak == 0 and bullish and rise >= REF_RISE:
-            ref = i
-            if result is None or result[0] == "near":
-                result = None                        # 오늘이 새 기준봉이면 기다림부터 다시 시작
-    return result
+    # 1) 최근 LOOKBACK일 안의 기준봉 중 종가가 가장 높은 것 (오늘 봉은 제외)
+    refs = [i for i in range(max(1, last - LOOKBACK), last)
+            if c[i] > o[i] and (c[i] / c[i - 1] - 1) * 100 >= REF_RISE]
+    if not refs:
+        return None
+    ref = max(refs, key=lambda i: (c[i], -i))      # 같은 가격이면 먼저 나온 것
+    above = (c / c[ref] - 1) * 100                   # 날마다 기준선보다 몇 % 높은가
+    now_above = above[last]
+
+    # 2) 기준봉 다음 날부터 어제까지 종가가 한 번이라도 넘었으면 '처음'이 아님
+    if (above[ref + 1:last] > 0).any():
+        return None
+
+    # 3) 오늘 처음 넘은 양봉인가
+    if now_above > 0:
+        if c[last] > o[last] and last - ref - 1 >= MIN_GAP:
+            return ("buy" if now_above <= MAX_ABOVE else "over", ref, now_above)
+        return None
+    if now_above >= -NEAR:
+        return ("near", ref, now_above)
+    return None
 
 last_day = max(df.index[-1] for df in data.values())
 items = []
@@ -113,19 +105,19 @@ for stock_code, df in data.items():
     found = current_stage(df)
     if not found:
         continue
-    stage, ref, first, above = found
+    stage, ref, above = found
     start = max(0, ref - 8)
     bars = df[["Open", "High", "Low", "Close"]].iloc[start:].astype(float).round(2).values.tolist()
     c = df["Close"]
     items.append({"code": stock_code, "name": name, "market": market_name, "warn": warn, "stage": stage, "price": float(c.iloc[-1]),
                   "change": float((c.iloc[-1] / c.iloc[-2] - 1) * 100), "line": float(c.iloc[ref]),
-                  "above": float(above), "refDay": df.index[ref].strftime("%m/%d"),
+                  "above": float(above), "wait": len(df) - 1 - ref, "refDay": df.index[ref].strftime("%m/%d"),
                   "vol": float(df["Volume"].iloc[-1] / df["Volume"].iloc[-21:-1].mean()),
                   "money": float(c.iloc[-1] * df["Volume"].iloc[-1]),   # 거래대금(대략)
-                  "bars": bars, "ref": ref - start, "first": None if first is None else first - start})
+                  "bars": bars, "ref": ref - start})
 items.sort(key=lambda x: abs(x["above"]))            # 기준선에 가까운 순서
 
-labels = {"buy": "조건 충족", "first": "첫 돌파", "high": "돌파 후 높음", "near": "접근 중"}
+labels = {"buy": "첫 돌파 (2% 이내)", "over": "첫 돌파 (2% 초과)", "near": "돌파 직전"}
 print(f"기준일 {last_day.date()}")
 for key, label in labels.items():
     print(f"{label}: {sum(x['stage'] == key for x in items)}개")
@@ -158,30 +150,29 @@ dt{color:var(--sub);font-size:13px}dd{margin:0;font-weight:600;font-size:14px}.f
 <footer>조건에 맞는 모양을 찾아 줄 뿐, 매수 추천이 아닙니다. 주문 전에 증권사 앱에서 현재가와 공시를 확인하세요.</footer>
 </main><script>
 const D=__DATA__;
-const S=[["buy","조건 충족",`기준선 위에서 ${D.rule.streak}일 이상 연속 마감했고, 기준선보다 ${D.rule.above}% 이내로 높은 종목입니다.`],
-["first","첫 돌파","처음으로 양봉이 기준선 위에서 마감한 종목입니다. 다음 날도 위에서 마감하는지 보세요."],
-["high","돌파 후 높음",`연속으로 넘었지만 기준선보다 ${D.rule.above}% 넘게 높은 종목입니다. 내려오는지 지켜보세요.`],
-["near","접근 중",`아직 넘지 않았고, 기준선까지 ${D.rule.near}% 이내로 남은 종목입니다.`]];
+const S=[["buy",`첫 돌파 ${D.rule.above}% 이내`,`기준봉 이후 처음으로 양봉이 기준선을 넘었고, 아직 기준선 가까이에 있는 종목입니다.`],
+["over",`첫 돌파 ${D.rule.above}% 초과`,`처음으로 기준선을 넘었지만, 이미 ${D.rule.above}%보다 높이 올라간 종목입니다.`],
+["near","돌파 직전",`아직 종가가 한 번도 기준선을 넘지 못했고, 기준선까지 ${D.rule.near}% 이내로 남은 종목입니다.`]];
 const $=id=>document.getElementById(id),won=n=>Math.round(n).toLocaleString("ko-KR")+"원",pct=n=>(n>0?"+":"")+n.toFixed(1)+"%";
 let mk="전체",big=false,lim=40;const ok=x=>(mk==="전체"||x.market===mk)&&(!big||x.money>=1e9);const eok=n=>n>=1e8?Math.round(n/1e8).toLocaleString("ko-KR")+"억 원":"1억 원 미만";
 let cur=(S.find(s=>D.items.some(x=>x.stage===s[0]))||S[0])[0];
-$("sub").textContent=`${D.day} 기준 · ${D.total}개 종목 검사 · 기준봉 +${D.rule.rise}% 이상 양봉`;
+$("sub").textContent=`${D.day} 기준 · ${D.total}개 종목 검사 · 기준봉: 최근 ${D.rule.lookback}거래일 안에 +${D.rule.rise}% 이상 오른 양봉 중 종가가 가장 높은 것`;
 if(D.note){const w=document.createElement("p");w.className="warn";w.textContent=D.note;$("warn").append(w)}
 function el(t,c,x){const e=document.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=x;return e}
-function chart(x){const W=340,H=180,L=4,R=58,T=20,B=8,b=x.bars,hi=Math.max(...b.map(v=>v[1]),x.line),lo=Math.min(...b.map(v=>v[2]),x.line),y=v=>T+(hi-v)/(hi-lo||1)*(H-T-B),w=(W-L-R)/b.length,X=i=>L+w*(i+.5);
+function chart(x){const W=340,H=180,L=4,R=58,T=20,B=8,b=x.bars,hi=Math.max(...b.map(v=>v[1]),x.line*(1+D.rule.above/100)),lo=Math.min(...b.map(v=>v[2]),x.line),y=v=>T+(hi-v)/(hi-lo||1)*(H-T-B),w=(W-L-R)/b.length,X=i=>L+w*(i+.5);
 let s=`<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="일봉 차트와 기준선">`;
 b.forEach((v,i)=>{const up=v[3]>=v[0],c=up?"var(--up)":"var(--down)",a=y(Math.max(v[0],v[3])),z=y(Math.min(v[0],v[3]));
 s+=`<line x1="${X(i)}" x2="${X(i)}" y1="${y(v[1])}" y2="${y(v[2])}" stroke="${c}"/><rect x="${X(i)-w*.35}" y="${a}" width="${w*.7}" height="${Math.max(1,z-a)}" fill="${c}"/>`});
 s+=`<line x1="${X(x.ref)}" x2="${W-R+2}" y1="${y(x.line)}" y2="${y(x.line)}" stroke="var(--line)" stroke-dasharray="5 3"/><text x="${W-R+5}" y="${y(x.line)+4}" font-size="11" fill="var(--line)">${Math.round(x.line).toLocaleString()}</text>`;
 const m=(i,t)=>`<text x="${Math.max(18,Math.min(X(i),W-R-14))}" y="${Math.max(10,y(b[i][1])-5)}" font-size="11" font-weight="700" text-anchor="middle" fill="var(--ink)">${t}</text>`;
-s+=m(x.ref,"기준봉");if(x.first!=null&&x.first-x.ref>6)s+=m(x.first,"돌파");return s+"</svg>"}
+s+=m(x.ref,"기준봉");const z=x.line*(1+D.rule.above/100);s+=`<line x1="${X(x.ref)}" x2="${W-R+2}" y1="${y(z)}" y2="${y(z)}" stroke="var(--up)" stroke-dasharray="2 3"/>`;return s+"</svg>"}
 function draw(){const q=$("q").value.trim().toLowerCase();$("tabs").replaceChildren(...S.map(s=>{const n=D.items.filter(x=>ok(x)&&x.stage===s[0]).length,e=el("button","",`${s[1]} ${n}`);e.setAttribute("aria-pressed",!q&&s[0]===cur);e.onclick=()=>{cur=s[0];lim=40;$("q").value="";draw()};return e}));
 const fb=(t,on,f)=>{const e=el("button","",t);e.setAttribute("aria-pressed",on);e.onclick=()=>{f();lim=40;draw()};return e};$("filters").replaceChildren(...["전체","코스닥","코스피"].filter(m=>m==="전체"||D.items.some(x=>x.market===m)).map(m=>fb(m,mk===m,()=>mk=m)),fb("거래대금 10억 이상만",big,()=>big=!big));
 const it=D.items.filter(x=>ok(x)&&(q?(x.name+x.code).toLowerCase().includes(q):x.stage===cur));$("more").hidden=it.length<=lim;$("more").textContent=`더 보기 (${it.length-lim}개 남음)`;
-$("what").textContent=q?`검색 결과 ${it.length}개 (네 단계에 있고 위 필터에 맞는 종목만 나옵니다)`:S.find(s=>s[0]===cur)[2];
+$("what").textContent=q?`검색 결과 ${it.length}개 (세 단계에 있고 위 필터에 맞는 종목만 나옵니다)`:S.find(s=>s[0]===cur)[2];
 $("list").replaceChildren(...(it.length?it.slice(0,lim).map(x=>{const c=el("article"),t=el("div","top"),l=el("div"),h=el("h2"),a=el("a","",x.name);a.href="https://finance.naver.com/item/main.naver?code="+x.code;a.target="_blank";a.rel="noopener";h.append(a);l.append(h,el("span","code",x.code+" · "+x.market+(q?" · "+S.find(s=>s[0]===x.stage)[1]:"")));if(x.warn)l.append(el("span","bad",x.warn));
 const p=el("div","price",won(x.price));p.append(el("div",x.change>0?"u":x.change<0?"d":"",pct(x.change)));t.append(l,p);const g=el("div");g.innerHTML=chart(x);const dl=el("dl");
-const f=[["기준선",won(x.line)],["기준선 대비",pct(x.above)],["기준봉",x.refDay],["거래량(20일 평균)",x.vol.toFixed(1)+"배"],["거래대금",eok(x.money)]];if(x.stage==="buy")f.push([`+${D.rule.take}% 가격`,won(x.price*(1+D.rule.take/100))],[`-${D.rule.stop}% 가격`,won(x.price*(1-D.rule.stop/100))]);
+const f=[["기준선",won(x.line)],[`+${D.rule.above}% 선`,won(x.line*(1+D.rule.above/100))],["기준선 대비",pct(x.above)],["기준봉",`${x.refDay} (${x.wait}일 전)`],["거래량(20일 평균)",x.vol.toFixed(1)+"배"],["거래대금",eok(x.money)]];if(x.stage!=="near")f.push([`+${D.rule.take}% 가격`,won(x.price*(1+D.rule.take/100))],[`-${D.rule.stop}% 가격`,won(x.price*(1-D.rule.stop/100))]);
 f.forEach(([k,v])=>{const d=el("div");d.append(el("dt","",k),el("dd","",v));dl.append(d)});c.append(t,g,dl);return c}):[el("p","none",q?"찾는 종목이 없습니다.":"이 조건에 맞는 종목이 없습니다. 다른 단계나 필터를 눌러 보세요.")]))}
 $("q").oninput=()=>{lim=40;draw()};$("more").onclick=()=>{lim+=40;draw()};draw();
 </script></body></html>
@@ -192,7 +183,7 @@ in_session = last_day == now.normalize() and now.hour < 16
 payload = {
     "day": f"{last_day:%Y-%m-%d} ({now:%m/%d %H:%M} 갱신)", "total": len(data), "items": items,
     "note": f"{now:%H:%M}에 본 장중 가격입니다. 종가가 정해지면 단계가 바뀔 수 있고, 거래량도 아직 하루치가 아닙니다." if in_session else "",
-    "rule": {"rise": REF_RISE, "streak": STREAK, "above": MAX_ABOVE, "near": NEAR, "take": TAKE_PROFIT, "stop": STOP_LOSS},
+    "rule": {"rise": REF_RISE, "lookback": LOOKBACK, "above": MAX_ABOVE, "near": NEAR, "take": TAKE_PROFIT, "stop": STOP_LOSS},
 }
 page = PAGE.replace("__DATA__", json.dumps(payload, ensure_ascii=False).replace("<", "\\u003c"))
 os.makedirs("public", exist_ok=True)
