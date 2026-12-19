@@ -58,9 +58,10 @@ def outcome(pick, df):
     pc = lambda v: (v / entry - 1) * 100
     after = len(c) - 1 - i
     res = {"보유일": after, "지금": pc(c[-1]), "현재가": c[-1]}
-    if after >= 1:
-        res.update(다음날시가=pc(o[i + 1]), 다음날종가=pc(c[i + 1]),
-                   최고=pc(h[i + 1:].max()), 최저=pc(l[i + 1:].min()))
+    if after < 1:
+        return None                               # 아직 다음 거래일이 없음 → 결과를 알 수 없어 뺌
+    res.update(다음날시가=pc(o[i + 1]), 다음날종가=pc(c[i + 1]),
+               최고=pc(h[i + 1:].max()), 최저=pc(l[i + 1:].min()))
     res["규칙"] = "진행 중"
     for k in range(i + 1, len(c)):
         if pc(c[k]) >= TAKE:
@@ -85,7 +86,7 @@ def main():
     if not os.path.exists(HISTORY):
         sys.exit("history/picks.csv가 없습니다. 먼저 '스캐너 갱신'을 장 마감 뒤에 한 번 실행하세요.")
     picks = pd.read_csv(HISTORY, dtype={"코드": str})
-    days = sorted(picks["날짜"].unique())[-RECENT_DAYS:]
+    days = sorted(picks["날짜"].unique())[-(RECENT_DAYS + 1):]   # 마지막 날은 아직 결과가 없을 수 있어 하루 더 받음
     picks = picks[picks["날짜"].isin(days)]
     codes = sorted(picks["코드"].unique())
     print(f"최근 {len(days)}거래일, {len(picks)}건, {len(codes)}종목의 주가를 받습니다.", flush=True)
@@ -95,14 +96,18 @@ def main():
         bars = dict(zip(codes, pool.map(load, codes)))
     print(f"주가 받기 {time.time() - t0:.0f}초 (실패 {sum(v is None for v in bars.values())}종목)", flush=True)
 
-    rows = []
+    rows, waiting = [], 0
     for r in picks.to_dict("records"):
         res = outcome(r, bars.get(r["코드"]))
         if res:
             rows.append({**r, **res})
+        else:
+            waiting += 1
     if not rows:
-        sys.exit("계산할 결과가 없습니다.")
+        sys.exit("아직 다음 거래일이 지난 기록이 없습니다. 하루 뒤에 다시 실행하세요.")
     t = pd.DataFrame(rows)
+    days = sorted(t["날짜"].unique())[-RECENT_DAYS:]       # 결과가 있는 날만, 최근 RECENT_DAYS일
+    t = t[t["날짜"].isin(days)]
     latest = max(df.index[-1] for df in bars.values() if df is not None)
 
     out = []
@@ -110,6 +115,8 @@ def main():
     w(f"# 기준선 종목 결과 ({latest:%Y-%m-%d} 종가 기준)\n")
     w(f"최근 {len(days)}거래일({days[0]} ~ {days[-1]}) 동안 스캐너에 나온 종목을 **그날 종가에 샀다고 보고** 계산했습니다. "
       f"수수료와 세금은 빠져 있습니다.\n")
+    if waiting:
+        w(f"아직 다음 거래일이 오지 않은 {waiting}건(가장 최근 기록)은 결과를 알 수 없어 뺐습니다.\n")
 
     # 1) 분류별 한눈에
     w("## 분류별 요약\n")
