@@ -231,58 +231,14 @@ for key, label in labels.items():
     print(f"{label}: {found.sum()}개  " + ", ".join(f"{k} {v}" for k, v in found.items()))
 
 
-# ===== 결과 추적: 그날 나온 종목을 기록하고, 이후 며칠 동안 어떻게 움직였는지 계산 =====
-HISTORY = "history/picks.csv"
-BACKFILL_DAYS = 60            # 기록이 없을 때 거슬러 계산할 거래일 수
-TRACK_TAKE, TRACK_STOP, TRACK_DAYS = 7.0, 3.0, 10   # 종가 매매와 같은 +7% / -3%, 최대 10거래일
-STAGES = ["buy", "over", "near", "long", "secret"]
-COLS = ["날짜", "분류", "코드", "종목", "시장", "섹터", "종가", "기준선", "기록"]
-
-def picks_on(df):
-    """df의 마지막 날 기준으로 걸린 분류들 [(분류, 기준선)]"""
-    out = []
-    found = current_stage(df)
-    if found:
-        out.append((found[0], float(df["Close"].iloc[found[1]])))
-    touched = touch_long_line(df)
-    if touched:
-        out.append(("long", float(touched[0][-1])))
-    level = secret_candle(df)
-    if level is not None:
-        out.append(("secret", float(level)))
-    return out
-
-def pick_row(day, stage, code, line, close, how):
-    name, market_name, _ = INFO[code]
-    return {"날짜": f"{day:%Y-%m-%d}", "분류": stage, "코드": code, "종목": name, "시장": market_name,
-            "섹터": SECTOR.get(code, ("분류 없음",))[0], "종가": round(close, 2), "기준선": round(line, 2), "기록": how}
-
+# ===== 오늘 목록 저장: 결과 추적이 일주일 뒤에 이 목록으로 결과를 계산하고 지웁니다 =====
 in_session = last_day == now.normalize() and now.hour < 16
-old = pd.read_csv(HISTORY, dtype={"코드": str}) if os.path.exists(HISTORY) else pd.DataFrame(columns=COLS)
-rows = []
-if old.empty:                                     # 처음: 지난 거래일을 같은 규칙으로 계산해 채움
-    t0 = time.time()
-    days = sorted({d for df in data.values() for d in df.index[-(BACKFILL_DAYS + 1):]})
-    days = [d for d in days if d < last_day][-BACKFILL_DAYS:]
-    for stock_code, df in data.items():
-        pos = {d: i for i, d in enumerate(df.index)}
-        for d in days:
-            i = pos.get(d)
-            if i is None or i < LOOKBACK + 10:
-                continue
-            part = df.iloc[:i + 1]
-            for stage, line in picks_on(part):
-                rows.append(pick_row(d, stage, stock_code, line, float(part["Close"].iloc[-1]), "과거 계산"))
-    print(f"지난 {len(days)}거래일 기록을 계산했습니다 ({len(rows)}건, {time.time() - t0:.0f}초)")
-if not in_session:                                # 장이 끝난 뒤에만 오늘 결과를 기록
-    rows += [pick_row(last_day, x["stage"], x["code"], x["line"], x["price"], "실시간 기록") for x in items]
-if rows:
-    new = pd.DataFrame(rows, columns=COLS)
-    old = old[~old["날짜"].isin(new["날짜"].unique())]   # 같은 날짜는 새 기록으로 바꿈
-    old = pd.concat([old, new], ignore_index=True).sort_values(["날짜", "분류", "코드"])
+if not in_session:                                # 장이 끝난 뒤에만 저장 (장중 가격은 바뀔 수 있음)
     os.makedirs("history", exist_ok=True)
-    old.to_csv(HISTORY, index=False, encoding="utf-8-sig")
-
+    keep = ["stage", "code", "name", "market", "sector", "price", "line"]
+    saved = pd.DataFrame([{k: x[k] for k in keep} for x in items], columns=keep)
+    saved.to_csv(f"history/{last_day:%Y-%m-%d}.csv", index=False, encoding="utf-8-sig")
+    print(f"오늘 목록 저장: history/{last_day:%Y-%m-%d}.csv ({len(saved)}건)")
 
 # ===== 화면 만들기 =====
 PAGE = r'''<!DOCTYPE html>
