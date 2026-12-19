@@ -22,6 +22,8 @@ INCLUDE_TODAY = True  # 장중에 오늘의 미완성 봉도 포함할 것인가
 # ===== 주가 받기 =====
 import json
 import os
+import re
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from functools import partial
@@ -45,23 +47,41 @@ for label, table in [("코스닥", kosdaq), ("코스피", kospi)]:
         INFO[row["Code"]] = (str(row["Name"]), label, warn)
 print(f"검사할 종목: 코스닥 {len(kosdaq)}개, 코스피 {len(kospi)}개")
 
+CHART_URL = "https://fchart.stock.naver.com/sise.nhn"
+BARS = int((LONG_MA + QUIET_DAYS) * 1.2)            # 받을 일봉 개수 (세력선 계산에 충분하게)
+_local = threading.local()
+
+def session():
+    """작업 줄마다 연결을 하나 만들어 계속 재사용합니다 (종목마다 새로 연결하면 느림)."""
+    if not hasattr(_local, "s"):
+        _local.s = requests.Session()
+        _local.s.headers["User-Agent"] = "Mozilla/5.0"
+    return _local.s
+
 def load(stock_code):
-    for attempt in range(2):                         # 실패하면 한 번 더 시도
+    for attempt in range(3):                         # 실패하면 다시 시도
         try:
-            time.sleep(0.2)                          # 서버에 무리를 주지 않도록 쉼
-            df = fdr.DataReader(stock_code, (now - pd.Timedelta(days=int((LONG_MA + QUIET_DAYS) * 1.7))).strftime("%Y-%m-%d"))
-            if len(df) == 0:
+            res = session().get(CHART_URL, timeout=15, params={
+                "symbol": stock_code, "timeframe": "day", "count": BARS, "requestType": 0})
+            res.raise_for_status()
+            rows = [x.split("|") for x in re.findall(r'data="([^"]+)"', res.text)]
+            rows = [r[:6] for r in rows if len(r) >= 6 and "null" not in r]
+            if not rows:
                 return None
+            df = pd.DataFrame(rows, columns=["Date", "Open", "High", "Low", "Close", "Volume"])
+            df.index = pd.to_datetime(df.pop("Date"), format="%Y%m%d")
+            df = df.astype(float)
             df = df[(df["Open"] > 0) & (df["Volume"] > 0)]
             if not INCLUDE_TODAY and now.hour < 16:
                 df = df[df.index < now.normalize()]
             return df
         except Exception:
-            time.sleep(1)
+            time.sleep(1 + attempt)
     return None
 
 data, received = {}, 0
-with ThreadPoolExecutor(max_workers=4) as pool:      # 4개씩 동시에 받기
+t0 = time.time()
+with ThreadPoolExecutor(max_workers=12) as pool:     # 12개씩 동시에 받기
     jobs = {pool.submit(load, stock_code): stock_code for stock_code in INFO}
     for n, job in enumerate(as_completed(jobs), 1):
         df = job.result()
@@ -70,10 +90,10 @@ with ThreadPoolExecutor(max_workers=4) as pool:      # 4개씩 동시에 받기
             if len(df) > LOOKBACK + 10:              # 상장한 지 얼마 안 된 종목은 제외
                 data[jobs[job]] = df
         if n % 200 == 0:
-            print(f"{n}/{len(INFO)}")
+            print(f"{n}/{len(INFO)} ({time.time() - t0:.0f}초)", flush=True)
 if received < len(INFO) * 0.7:   # 많이 빠졌으면 멈춤 → 이전 화면이 그대로 남음
     raise RuntimeError(f"주가를 충분히 받지 못했습니다 ({received}/{len(INFO)})")
-print(f"사용할 종목 {len(data)}개, 받지 못한 종목 {len(INFO) - received}개")
+print(f"사용할 종목 {len(data)}개, 받지 못한 종목 {len(INFO) - received}개 (주가 받기 {time.time() - t0:.0f}초)")
 
 # ===== 섹터 나누기 =====
 # 업종 이름에 이 글자가 있으면 그 섹터로 분류 (위에서부터 먼저 맞는 것)
