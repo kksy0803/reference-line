@@ -3,7 +3,7 @@ name: 스캐너 갱신
 on:
   workflow_dispatch:            # 직접 실행 버튼
   schedule:                     # 시간은 UTC 기준 (한국 시간 - 9시간)
-    - cron: "11 5 * * 1-5"      # 평일 14:11
+    - cron: "40 5 * * 1-5"      # 평일 14:11
     - cron: "23 7 * * 1-5"      # 평일 16:23
 
 permissions:
