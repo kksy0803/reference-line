@@ -16,12 +16,10 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  update:
+  # 1) 종목을 검사해 사이트 파일을 만들고 올려 둡니다.
+  build:
     runs-on: ubuntu-latest
     timeout-minutes: 90
-    environment:
-      name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -29,8 +27,21 @@ jobs:
           python-version: "3.12"
       - run: pip install finance-datareader
       - run: python -u scan.py
+      - name: 사이트 파일 확인
+        run: ls -la public && test -s public/index.html
+      - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v5
         with:
           path: public
+
+  # 2) 올라간 사이트 파일을 배포합니다. 실패하면 이 단계만 다시 실행하면 됩니다.
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
       - id: deploy
         uses: actions/deploy-pages@v5
