@@ -1,0 +1,31 @@
+name: 결과 추적
+
+# 스캐너에 나왔던 종목들이 그 뒤 어떻게 움직였는지 Summary에 표로 보여 줍니다.
+# 스캐너(16:23)가 그날 기록을 저장한 뒤인 평일 17:07에 자동으로 돌고, 직접 눌러도 됩니다.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "7 8 * * 1-5"       # 한국 시간 17:07
+
+permissions:
+  contents: read
+
+jobs:
+  track:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: pip install pandas requests
+      - run: python -u track.py
+      - name: 계산 결과 파일 남기기
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: track-result
+          path: track_result.csv
+          if-no-files-found: ignore
+          retention-days: 30
