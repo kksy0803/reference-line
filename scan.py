@@ -231,7 +231,7 @@ for key, label in labels.items():
     print(f"{label}: {found.sum()}개  " + ", ".join(f"{k} {v}" for k, v in found.items()))
 
 
-# ===== 오늘 목록 저장: 결과 추적이 일주일 뒤에 이 목록으로 결과를 계산하고 지웁니다 =====
+# ===== 오늘 목록 저장: 결과 추적이 일주일 뒤에 이 목록으로 결과를 계산합니다 (1년 뒤 자동 삭제) =====
 in_session = last_day == now.normalize() and now.hour < 16
 if not in_session:                                # 장이 끝난 뒤에만 저장 (장중 가격은 바뀔 수 있음)
     os.makedirs("history", exist_ok=True)
@@ -262,7 +262,7 @@ article{background:var(--card);border:1px solid var(--rule);border-radius:10px;p
 svg{display:block;width:100%;height:auto;margin:8px 0}dl{display:grid;grid-template-columns:1fr 1fr;gap:4px 14px;margin:0}dl div{display:flex;justify-content:space-between;border-top:1px solid var(--rule);padding-top:4px}
 dt{color:var(--sub);font-size:13px}dd{margin:0;font-weight:600;font-size:14px}.f{margin-top:8px}.f button{min-height:40px;padding:4px 12px;font-size:14px}.bad{display:inline-block;margin-left:6px;padding:0 6px;border-radius:4px;background:var(--warn);color:var(--warnink);font-size:12px;font-weight:700}@media(max-width:600px){#sectors{flex-wrap:nowrap;overflow-x:auto;padding-bottom:4px}#sectors button{flex:none}}#more[hidden]{display:none}#more:not([hidden]){display:block;margin:18px auto 0}.sec{grid-column:1/-1;font-size:17px;margin:12px 0 -4px;padding-bottom:6px;border-bottom:2px solid var(--ink)}.sec small{color:var(--sub);font-weight:400;font-size:14px;margin-left:6px}.biz{color:var(--sub);font-size:13px;margin:6px 0 0}.names{grid-column:1/-1;background:var(--card);border:1px solid var(--rule);border-radius:10px;padding:14px}.names h3{font-size:17px;margin:0 0 8px}.names h3 small{color:var(--sub);font-weight:400;font-size:14px;margin-left:6px}.names ul{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:0 12px}.names li button{width:100%;text-align:left;border:0;border-bottom:1px solid var(--rule);border-radius:0;background:none;padding:6px 2px;overflow-wrap:anywhere}.names.both{border:2px solid var(--ink)}.names.both ul{grid-template-columns:repeat(auto-fill,minmax(min(100%,280px),1fr))}.names .in{display:block;color:var(--sub);font-size:13px}.none{padding:30px 0;color:var(--sub)}footer{color:var(--sub);font-size:13px;margin-top:26px;border-top:1px solid var(--rule);padding-top:12px}
 </style></head><body><main>
-<h1>기준선 스캐너</h1><p class="sub" id="sub"></p><div id="warn"></div>
+<h1>기준선 스캐너</h1><p class="sub" id="sub"></p><!--NAV--><div id="warn"></div>
 <div class="bar"><div class="tabs" id="tabs"></div><div class="tabs f" id="filters"></div><div class="tabs f" id="sectors" aria-label="섹터"></div><input id="q" type="search" placeholder="종목 이름이나 코드 찾기" aria-label="종목 찾기"></div>
 <p id="what" aria-live="polite"></p><section id="list"></section><button id="more" hidden></button>
 <footer>조건에 맞는 모양을 찾아 줄 뿐, 매수 추천이 아닙니다. 주문 전에 증권사 앱에서 현재가와 공시를 확인하세요.</footer>
@@ -320,8 +320,52 @@ payload = {
 }
 page = PAGE.replace("__DATA__", json.dumps(payload, ensure_ascii=False).replace("<", "\\u003c"))
 os.makedirs("public", exist_ok=True)
+
+# ===== 지난 화면 보관: 거래일 20일 지난 화면과 1년 지난 목록은 지웁니다 =====
+ARCHIVE_DAYS = 20             # 화면을 남겨 둘 거래일 수
+LIST_DAYS = 365               # 목록(history)을 남겨 둘 날 수
+import glob, shutil
+calendar = sorted({d for df in data.values() for d in df.index[-60:]})
+if not in_session:                                # 장 마감 뒤 확정된 화면만 보관
+    os.makedirs("archive", exist_ok=True)
+    back = (f'<p class="sub"><a href="../">← 오늘 화면으로</a> · '
+            f'{last_day:%Y-%m-%d} 종가 기준으로 보관한 화면입니다.</p>')
+    with open(f"archive/{last_day:%Y-%m-%d}.html", "w", encoding="utf-8") as fh:
+        fh.write(page.replace("<!--NAV-->", back))
+    print(f"오늘 화면 보관: archive/{last_day:%Y-%m-%d}.html")
+
+def file_day(path):
+    try:
+        return pd.Timestamp(os.path.basename(path).split(".")[0])
+    except ValueError:
+        return None
+
+if len(calendar) >= ARCHIVE_DAYS:
+    oldest = calendar[-ARCHIVE_DAYS]               # 최근 20거래일의 첫날
+    for path in glob.glob("archive/*.html"):
+        d = file_day(path)
+        if d is not None and d < oldest:
+            os.remove(path)
+            print(f"거래일 {ARCHIVE_DAYS}일 지난 화면 삭제: {path}")
+for path in glob.glob("history/*.csv"):
+    d = file_day(path)
+    if d is not None and d < now.normalize() - pd.Timedelta(days=LIST_DAYS):
+        os.remove(path)
+        print(f"1년 지난 목록 삭제: {path}")
+
+days = sorted((os.path.basename(p)[:-5] for p in glob.glob("archive/*.html")), reverse=True)
+if days:
+    options = "".join(f'<option value="archive/{d}.html">{d}</option>' for d in days)
+    nav = ('<p class="sub">지난 화면 <select aria-label="지난 화면 고르기" '
+           'onchange="if(this.value)location.href=this.value" style="font:inherit;padding:2px 6px">'
+           f'<option value="">날짜 고르기</option>{options}</select></p>')
+else:
+    nav = ""
+os.makedirs("public/archive", exist_ok=True)
+for path in glob.glob("archive/*.html"):
+    shutil.copy(path, "public/archive/")
 with open("public/index.html", "w", encoding="utf-8") as f:
-    f.write(page)
-print("public/index.html 저장 완료")
+    f.write(page.replace("<!--NAV-->", nav))
+print(f"public/index.html 저장 완료 (지난 화면 {len(days)}개)")
 
 

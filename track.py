@@ -1,7 +1,7 @@
 """스캐너가 저장한 날짜별 목록(history/날짜.csv)을 일주일 뒤에 확인합니다.
 
 - 5거래일이 지난 목록만 종목별 결과를 계산해 Summary에 보여 줍니다.
-- 결과를 보여 준 목록 파일은 지웁니다 (워크플로가 저장소에서 삭제를 커밋).
+- 결과를 보여 준 목록은 history/done.txt에 적어 두고 다시 보여 주지 않습니다. (목록 파일은 스캐너가 1년 뒤 지움)
 - 아직 5거래일이 안 된 목록은 그대로 두고 다음에 다시 봅니다.
 """
 import glob
@@ -15,6 +15,7 @@ from concurrent.futures import ThreadPoolExecutor
 import pandas as pd
 import requests
 
+DONE = "history/done.txt"     # 결과를 이미 보여 준 목록 날짜
 WAIT_DAYS = 5                 # 기록한 날 뒤로 몇 거래일이 지나면 결과를 볼 것인가 (일주일)
 TAKE, STOP = 7.0, 3.0         # 종가 매매와 같은 +7% / -3%
 NAMES = {"buy": "첫 돌파 2% 이내", "over": "첫 돌파 2% 초과", "near": "돌파 직전", "long": "세력선", "secret": "시크릿"}
@@ -85,10 +86,12 @@ def p(v):
 def main():
     files = sorted(glob.glob("history/*.csv"))
     files = [f for f in files if re.fullmatch(r"\d{4}-\d{2}-\d{2}", os.path.basename(f)[:-4])]
+    done_before = set(open(DONE, encoding="utf-8").read().split()) if os.path.exists(DONE) else set()
+    files = [f for f in files if os.path.basename(f)[:-4] not in done_before]
     out = []
     w = out.append
     if not files:
-        w("# 결과 추적\n\n저장된 목록이 없습니다. 스캐너 갱신이 장 마감 뒤에 돌면 그날 목록이 저장됩니다.")
+        w("# 결과 추적\n\n새로 확인할 목록이 없습니다. 스캐너 갱신이 장 마감 뒤에 돌면 그날 목록이 저장됩니다.")
         return finish(out, [])
 
     lists = {os.path.basename(f)[:-4]: pd.read_csv(f, dtype={"code": str}) for f in files}
@@ -117,7 +120,7 @@ def main():
     if waiting:
         w("**기다리는 목록**: " + ", ".join(f"{d} ({n}/{WAIT_DAYS}일 지남)" for d, n in sorted(waiting.items())) + "\n")
     if not done:
-        w(f"이번에는 {WAIT_DAYS}거래일이 지난 목록이 없습니다. 지운 목록도 없습니다.")
+        w(f"이번에는 {WAIT_DAYS}거래일이 지난 새 목록이 없습니다.")
         return finish(out, [])
 
     for day, t in sorted(done.items()):
@@ -140,11 +143,10 @@ def main():
             w(f"| {link} | {NAMES.get(r['stage'], r['stage'])} | {r['price']:,.0f} | {p(r.get('다음날시가'))} | {cells} "
               f"| {p(r.get('최고'))} | {p(r.get('최저'))} | {r['규칙']} |")
 
-    removed = []
-    for day in done:
-        os.remove(f"history/{day}.csv")
-        removed.append(day)
-    w(f"\n결과를 보여 준 목록을 지웠습니다: {', '.join(removed)}")
+    removed = sorted(done)
+    with open(DONE, "a", encoding="utf-8") as fh:            # 다시 보여 주지 않도록 표시
+        fh.write("".join(f"{d}\n" for d in removed))
+    w(f"\n결과를 확인한 목록: {', '.join(removed)} (목록 파일은 남겨 두고, 다음부터는 다시 보여 주지 않습니다)")
     w("\n지난 움직임을 보여 줄 뿐, 앞으로의 수익을 뜻하지 않습니다.")
     all_rows = pd.concat([t.assign(기록일=d) for d, t in done.items()], ignore_index=True)
     all_rows.to_csv("track_result.csv", index=False, encoding="utf-8-sig")
