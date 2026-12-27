@@ -20,7 +20,7 @@ TAKE_PROFIT = 4.0     # 화면에 보여 줄 익절 가격 (%)
 STOP_LOSS = 2.0       # 화면에 보여 줄 손절 가격 (%)
 
 KOSDAQ_TOP = None     # 코스닥: None이면 전체, 숫자를 쓰면 시가총액 상위 그만큼
-KOSPI_TOP = 200       # 코스피: 시가총액 상위 몇 개 (0이면 제외, None이면 전체)
+KOSPI_TOP = None       # 코스피: 시가총액 상위 몇 개 (0이면 제외, None이면 전체)
 INCLUDE_TODAY = True  # 장중에 오늘의 미완성 봉도 포함할 것인가
 
 # ===== 주가 받기 =====
