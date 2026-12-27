@@ -18,7 +18,7 @@ import requests
 DONE = "history/done.txt"     # 결과를 이미 보여 준 목록 날짜
 WAIT_DAYS = 5                 # 기록한 날 뒤로 몇 거래일이 지나면 결과를 볼 것인가 (일주일)
 TAKE, STOP = 7.0, 3.0         # 종가 매매와 같은 +7% / -3%
-NAMES = {"buy": "첫 돌파 2% 이내", "over": "첫 돌파 2% 초과", "near": "돌파 직전", "long": "세력선", "secret": "시크릿"}
+NAMES = {"buy": "첫 돌파 2% 이내", "over": "첫 돌파 2% 초과", "near": "돌파 직전", "long": "세력선", "secret": "시크릿", "ma20": "20일선 돌파"}
 CHART_URL = "https://fchart.stock.naver.com/sise.nhn"
 _local = threading.local()
 
