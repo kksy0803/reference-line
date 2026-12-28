@@ -299,11 +299,13 @@ details.tv summary::before{content:"▸";font-size:12px}details.tv[open] summary
 
 button.link{background:none;border:0;padding:0;min-height:0;color:inherit;text-decoration:underline;text-underline-offset:3px;font-weight:600;cursor:pointer}
 nav.top{display:flex;flex-wrap:wrap;gap:6px 14px;margin:2px 0 10px;font-size:14px}
-.minis{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px;margin:10px 0 6px}
+.minis{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(176px,calc(50% - 4px)),1fr));gap:8px;margin:10px 0 6px}
 button.mini{display:block;text-align:left;padding:8px 8px 6px;min-height:0;border-radius:8px;border:1px solid var(--rule);background:var(--card);color:var(--ink);font-size:13px}
 button.mini:hover{border-color:var(--zero)}button.mini.sel{outline:2px solid var(--ink);outline-offset:1px}
 button.mini svg{display:block;width:100%;height:auto;margin:4px 0 2px}.mt{display:flex;justify-content:space-between;gap:6px;font-weight:700}
-.mn{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.mr{font-size:12px}
+.mn{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.mr{font-size:12px;margin-top:2px}
+.dn{display:grid;grid-template-columns:repeat(5,1fr);gap:2px;font-size:11.5px;margin:2px 0}.dn div{display:flex;flex-direction:column;align-items:center;line-height:1.25;min-width:0;overflow:hidden}.dl{color:var(--sub);font-size:10.5px}
+.hl{font-size:11.5px;color:var(--sub);margin-top:2px}.nbox{margin:6px 0 8px}.nbox table{min-width:520px}.nbox th,.nbox td{padding:5px 8px}.chart svg text.vlab{font-size:11px}
 </style></head><body>
 __BODY__
 <script>
@@ -394,6 +396,12 @@ const res=x=>x.rule===1?`익절 ${x.ruleDay}일째`:x.rule===-1?`손절 ${x.rule
 ORDER.forEach(s=>{const g=f.filter(x=>x.stage===s);if(!g.length)return;const last=x=>x.days[Math.min(k,x.days.length)-1];g.sort((a,b)=>last(b)-last(a));
 const sec=el("section","chart");const mean=avg(g.map(last));
 sec.append(el("h3","",`${NAMES[s]} · ${g.length}종목`),el("p","cap",`${k}일째 평균 ${pct(mean)} · 익절 먼저 ${g.filter(x=>x.rule===1).length} · 손절 먼저 ${g.filter(x=>x.rule===-1).length}. 가는 선이 종목 하나, 굵은 선이 평균입니다. 아래 카드를 누르면 그 종목의 일봉 차트가 열립니다.`));
+const nt=el("table","nums"),hr=el("tr"),vr=el("tr");hr.append(el("th","l",""));vr.append(el("th","l","평균"));
+const wr=el("tr");wr.append(el("th","l","오른 비율"));
+for(let i=0;i<N;i++){hr.append(el("th","",`${i+1}일`));const gi=g.filter(x=>x.days.length>i),v=gi.map(x=>x.days[i]);vr.append(cell(i<k&&v.length?avg(v):null));
+wr.append(el("td","",i<k&&v.length?(v.filter(z=>z>0).length/v.length*100).toFixed(0)+"%":"-"))}
+hr.append(el("th","","주간 최고"),el("th","","주간 최저"));vr.append(cell(avg(g.map(x=>x.hi))),cell(avg(g.map(x=>x.lo))));wr.append(el("td","",""),el("td","",""));
+const th=el("thead");th.append(hr);const tb=el("tbody");tb.append(vr,wr);nt.append(th,tb);const nb=el("div","box nbox");nb.append(nt);sec.append(nb);
 // 겹쳐 그린 차트
 const W=Math.max(320,box.clientWidth-24),H=W<560?200:230,m={l:44,r:62,t:8,b:24},iw=W-m.l-m.r,ih=H-m.t-m.b;
 const X=i=>m.l+iw*i/N,Y=v=>m.t+ih*(1-(Math.max(lo,Math.min(hi,v))-lo)/(hi-lo));const svg=sv("svg",{viewBox:`0 0 ${W} ${H}`,role:"img","aria-label":`${NAMES[s]} 종목별 경로`});
@@ -404,6 +412,7 @@ g.forEach(x=>{const p=sv("polyline",{points:[0,...x.days.slice(0,k)].map((v,i)=>
 const ap=[0];for(let i=0;i<k;i++)ap.push(avg(g.filter(x=>x.days.length>i).map(x=>x.days[i])));
 svg.append(sv("polyline",{points:ap.map((v,i)=>X(i)+","+Y(v)).join(" "),fill:"none",stroke:"var(--card)","stroke-width":6,"stroke-linejoin":"round"}));
 svg.append(sv("polyline",{points:ap.map((v,i)=>X(i)+","+Y(v)).join(" "),fill:"none",stroke:"var(--ink)","stroke-width":3,"stroke-linejoin":"round"}));
+ap.forEach((v,i)=>{if(!i)return;svg.append(sv("circle",{cx:X(i),cy:Y(v),r:3.5,fill:"var(--ink)",stroke:"var(--card)","stroke-width":2}));if(i<ap.length-1)svg.append(sv("text",{x:X(i),y:Y(v)-9,"text-anchor":"middle",class:"lab vlab"},pct(v)))});
 svg.append(sv("text",{x:X(ap.length-1)+8,y:Y(ap[ap.length-1])+4,class:"lab"},"평균 "+pct(ap[ap.length-1])));sec.append(svg);
 // 종목 카드
 const grid=el("div","minis");g.forEach(x=>{const b=el("button","mini"),sel=pick&&pick.code===x.code&&pick.stage===x.stage;if(sel)b.classList.add("sel");
@@ -413,7 +422,9 @@ ms.append(sv("line",{x1:0,x2:w,y1:yy(0),y2:yy(0),stroke:"var(--zero)","stroke-da
 [[R.take,"var(--take)"],[-R.stop,"var(--stop)"]].forEach(([v,c])=>ms.append(sv("line",{x1:0,x2:w,y1:yy(v),y2:yy(v),stroke:c,"stroke-dasharray":"1 3"})));
 const pts=[0,...x.days.slice(0,k)];ms.append(sv("polyline",{points:pts.map((v,i)=>xx(i)+","+yy(v)).join(" "),fill:"none",stroke:col(x),"stroke-width":2,"stroke-linejoin":"round","stroke-linecap":"round"}));
 pts.forEach((v,i)=>{if(i)ms.append(sv("circle",{cx:xx(i),cy:yy(v),r:2.2,fill:col(x)}))});
-b.append(top,ms,el("div","mr "+(x.rule===1?"u":x.rule===-1?"d":"m"),res(x)));b.setAttribute("aria-label",`${x.name} ${pct(last(x))} ${res(x)}, 일봉 차트 열기`);
+const dn=el("div","dn");dn.title="날짜별 종가 수익률 (%)";for(let i=0;i<N;i++){const c=el("div");c.append(el("span","dl",`${i+1}일`),el("span",i<x.days.length?cls(x.days[i]):"m",i<x.days.length?pct(x.days[i]).replace("%",""):"-"));dn.append(c)}
+const hl=el("div","hl");hl.append(el("span","",`최고 `),el("span",cls(x.hi),pct(x.hi)),el("span","",` · 최저 `),el("span",cls(x.lo),pct(x.lo)));
+b.append(top,ms,dn,hl,el("div","mr "+(x.rule===1?"u":x.rule===-1?"d":"m"),res(x)));b.setAttribute("aria-label",`${x.name} ${pct(last(x))} ${res(x)}, 일봉 차트 열기`);
 b.onclick=()=>{pick={code:x.code,stage:x.stage};draw();const pb=$("pick");if(pb.scrollIntoView)pb.scrollIntoView({behavior:"smooth",block:"start"})};grid.append(b)});
 sec.append(grid);box.append(sec)});
 const miss=rows.filter(x=>x.missing).length;if(miss)box.append(el("p","cap",`주가가 없는 종목 ${miss}개(거래정지·상장폐지 등)는 빠져 있습니다.`))}
@@ -479,12 +490,12 @@ body_index = r'''<main><h1>결과 추적</h1><nav class="top"><a href="../">← 
 <p class="sub">스캐너 목록에 나온 날 종가에 샀다고 보고, 그 뒤 __N__거래일 동안 어떻게 움직였는지입니다. 날짜를 누르면 종목별 차트를 볼 수 있습니다.</p>
 <div class="tabs" id="mk" aria-label="시장"></div>
 <h2>분류별 성적</h2><p class="sub" id="sumwhat"></p><div class="chart" id="pathAll"></div><div class="chart" id="ruleAll"></div>
-<details class="tv"><summary>분류별 성적을 표로 보기</summary><div class="box"><table id="sum"></table></div></details>
+<details class="tv" open><summary>분류별 성적 표</summary><div class="box"><table id="sum"></table></div></details>
 <h2>날짜별 목록 (최근 한 달)</h2><p class="sub">날짜를 누르면 그 목록의 종목별 차트가 열립니다. 한 달이 지난 날짜 페이지는 지워집니다.</p><div class="box"><table id="lists"></table></div>
 <footer>지난 움직임일 뿐 앞으로의 수익을 뜻하지 않습니다. 수수료와 세금(매도 0.2%)은 빠져 있습니다.</footer></main>'''
 body_day = r'''<main><h1>__DAY__ 목록 결과</h1><nav class="top"><a href="./">← 결과 추적 첫 화면</a><a href="../">스캐너 화면</a><span class="m" id="sub"></span></nav>
 <p class="sub" id="daywhat"></p><div class="tabs" id="mk" aria-label="시장"></div>
-<div class="chart" id="pathDay"></div><details class="tv"><summary>분류별 성적을 표로 보기</summary><div class="box"><table id="daysum"></table></div></details>
+<div class="chart" id="pathDay"></div><details class="tv" open><summary>분류별 성적 표</summary><div class="box"><table id="daysum"></table></div></details>
 <h2>분류별 종목 변화</h2><div class="tabs" id="st" aria-label="분류"></div><div class="chart" id="pick" hidden></div><div id="dots"></div>
 <details class="tv"><summary>종목별 결과를 표로 보기 (이름을 누르면 차트)</summary><div class="box"><table id="rows"></table></div></details>
 <footer>지난 움직임일 뿐 앞으로의 수익을 뜻하지 않습니다. 수수료와 세금(매도 0.2%)은 빠져 있습니다.</footer></main>'''
