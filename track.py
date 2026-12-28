@@ -14,6 +14,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
+import numpy as np
 import pandas as pd
 import requests
 
@@ -24,7 +25,7 @@ SITE = "track"                # 결과 추적 사이트 파일을 두는 폴더 
 KEEP_DAYS = 31                # 날짜 화면을 며칠 동안 남길 것인가 (한 달)
 BEFORE = 40                   # 종목 차트에 산 날 앞으로 몇 거래일을 보여 줄 것인가 (앞 20일·최근 20일 추세가 다 보이게)
 # 추세: 스캐너(scan.py)와 같은 규칙. 목록에 나온 날까지의 일봉만으로 판단합니다.
-TREND_DAYS = 20      # 추세: 최근 며칠 안의 고점·저점으로 볼 것인가 (이전 추세는 그 앞 같은 길이)
+TREND_DAYS = 20      # 추세: 최근 며칠 안의 몸통 고점·저점(꼬리 제외)으로 볼 것인가 (이전 추세는 그 앞 같은 길이)
 PIVOT = 2            # 추세: 앞뒤 며칠보다 높으면 고점, 낮으면 저점으로 볼 것인가
 FLAT = 0.5           # 추세: 두 고점(저점) 차이가 이 % 이내면 수평으로 보고 '변동'으로 판단
 
@@ -105,7 +106,7 @@ def num(v):
 
 
 # ===== 추세 판단 =====
-# 고점끼리 이은 선과 저점끼리 이은 선이 둘 다 오르면 상승, 둘 다 내리면 하락, 서로 다르면 변동
+# 캔들 몸통(꼬리 제외)의 고점끼리 이은 선과 저점끼리 이은 선이 둘 다 오르면 상승, 둘 다 내리면 하락, 서로 다르면 변동
 def swing_points(h, l, start, end):
     """start~end 안의 고점·저점 위치. 앞뒤 PIVOT일 중 가장 높은(낮은) 날. 마지막 며칠은 앞쪽만 비교."""
     highs, lows = [], []
@@ -145,7 +146,8 @@ FLOW = {("하락", "상승"): "상승 전환", ("상승", "상승"): "상승 지
 
 def trend_on(df, i):
     """i번째 날(목록에 나온 날)까지만 보고 앞 20일 → 최근 20일 추세. 선 위치는 일봉 번호 그대로."""
-    h, l = df["High"].to_numpy()[:i + 1], df["Low"].to_numpy()[:i + 1]
+    o, c = df["Open"].to_numpy()[:i + 1], df["Close"].to_numpy()[:i + 1]
+    h, l = np.maximum(o, c), np.minimum(o, c)        # 꼬리는 빼고 캔들 몸통의 위끝·아래끝
     if i < TREND_DAYS + PIVOT:
         return {}, {}
     now_label, hi, lo = trend_at(h, l, i)
@@ -506,7 +508,7 @@ const miss=rows.filter(x=>x.missing).length;if(miss)box.append(el("p","cap",`주
 function candleChart(box,x){
 const B=x.bars,at=x.at,n=B.length;box.hidden=false;
 const res=x.rule===1?`익절 (${x.ruleDay}일째)`:x.rule===-1?`손절 (${x.ruleDay}일째)`:x.days.length>=N?"둘 다 안 닿음":"진행 중";
-box.replaceChildren(el("h3","",`${x.name} · ${NAMES[x.stage]}`),el("p","cap",`목록에 나온 날(${B[at][0]}) 종가 ${Math.round(x.price).toLocaleString("ko-KR")}원에 샀다고 보고, 그 앞 ${at}거래일과 뒤 ${n-1-at}거래일의 일봉입니다. 색이 진한 쪽이 산 뒤입니다.${flowOf(x)?` 산 날까지의 추세: ${x.trendBefore?x.trendBefore+" → ":""}${x.trend} (${flowOf(x)}). 진한 선이 최근 ${TD}일, 흐린 점선이 앞 ${TD}일의 고점선·저점선입니다.`:""}`));
+box.replaceChildren(el("h3","",`${x.name} · ${NAMES[x.stage]}`),el("p","cap",`목록에 나온 날(${B[at][0]}) 종가 ${Math.round(x.price).toLocaleString("ko-KR")}원에 샀다고 보고, 그 앞 ${at}거래일과 뒤 ${n-1-at}거래일의 일봉입니다. 색이 진한 쪽이 산 뒤입니다.${flowOf(x)?` 산 날까지의 추세: ${x.trendBefore?x.trendBefore+" → ":""}${x.trend} (${flowOf(x)}). 진한 선이 최근 ${TD}일, 흐린 점선이 앞 ${TD}일의 몸통 고점선·저점선입니다(꼬리 제외).`:""}`));
 const lg=el("div","legend");[["var(--ink)","산 가격"],["var(--take)",`익절선 +${R.take}%`],["var(--stop)",`손절선 -${R.stop}%`]].forEach(([c,t])=>{const sp=el("span"),i=el("i");i.style.background=c;sp.append(i,document.createTextNode(t));lg.append(sp)});box.append(lg);
 const W=Math.max(320,box.clientWidth-24),narrow=W<560,H=narrow?260:320,m={l:narrow?52:62,r:narrow?58:76,t:10,b:28},iw=W-m.l-m.r,ih=H-m.t-m.b;
 const buy=x.price,take=buy*(1+R.take/100),stop=buy*(1-R.stop/100);
@@ -561,7 +563,7 @@ $("sumwhat").textContent=done.length?`최근 한 달 안에서 ${N}거래일이 
 lineChart($("pathAll"),"분류별 평균 수익률 경로",`산 날 종가를 0%로 두고, 그 뒤 ${N}거래일 동안 종가 기준 평균 수익률입니다.`,pathSeries(rows,N),N);ruleChart($("ruleAll"),rows);
 let b=head($("sum"),statCols);ORDER.forEach(s=>{const g=rows.filter(x=>x.stage===s);if(g.length)statRow(b,NAMES[s],stats(g))});if(rows.length)statRow(b,"전체",stats(rows));
 b=head($("flow"),["추세 흐름",...statCols.slice(1)]);const fr=rows.filter(x=>flowOf(x));FLOWS.forEach(t=>{const g=fr.filter(x=>flowOf(x)===t);if(g.length)statRow(b,t,stats(g))});
-$("flowwhat").textContent=fr.length?"목록에 나온 날까지의 일봉으로 본 추세입니다. 앞 20거래일과 최근 20거래일을 각각 고점끼리·저점끼리 이은 선으로 판단합니다(둘 다 오르면 상승, 둘 다 내리면 하락, 다르면 변동).":"아직 추세가 계산된 완료 목록이 없습니다.";
+$("flowwhat").textContent=fr.length?"목록에 나온 날까지의 일봉으로 본 추세입니다. 꼬리는 빼고 캔들 몸통의 위끝·아래끝으로, 앞 20거래일과 최근 20거래일을 각각 몸통 고점끼리·저점끼리 이은 선으로 판단합니다(둘 다 오르면 상승, 둘 다 내리면 하락, 다르면 변동).":"아직 추세가 계산된 완료 목록이 없습니다.";
 b=head($("lists"),["날짜","상태","건수","지금까지 평균","+7% 먼저","-3% 먼저"]);
 R.lists.forEach(l=>{const tr=el("tr"),td=el("td","l"),a=el("a","",l.day);a.href=l.day+".html";td.append(a);const s=l[mk]||{};
 tr.append(td,el("td","l",l.passed>=N?"완료":`${l.passed}/${N}일 진행 중`),el("td","",String(mk==="전체"?l.count:s.n||0)),cell(s.mean),el("td","",s.take==null?"-":String(s.take)),el("td","",s.stop==null?"-":String(s.stop)));b.append(tr)})}

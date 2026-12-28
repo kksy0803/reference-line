@@ -16,7 +16,7 @@ MA20_RECENT = 5       # 20일선: 최근 며칠 안에 종가가 처음 돌파�
 MA20_QUIET = 20       # 20일선: 돌파하기 전 며칠 동안 종가가 한 번도 선 위에 마감하지 않았어야 하는가
 MA20_KEEP = False     # 20일선: True면 오늘 종가도 20일선 위에 있는 종목만
 
-TREND_DAYS = 20      # 추세: 최근 며칠 안의 고점·저점으로 볼 것인가 (이전 추세는 그 앞 같은 길이)
+TREND_DAYS = 20      # 추세: 최근 며칠 안의 몸통 고점·저점(꼬리 제외)으로 볼 것인가 (이전 추세는 그 앞 같은 길이)
 PIVOT = 2            # 추세: 앞뒤 며칠보다 높으면 고점, 낮으면 저점으로 볼 것인가
 FLAT = 0.5           # 추세: 두 고점(저점) 차이가 이 % 이내면 수평으로 보고 '변동'으로 판단
 
@@ -38,6 +38,7 @@ from functools import partial
 import requests
 requests.get = partial(requests.get, timeout=15)     # 응답이 없으면 15초 뒤 포기
 import FinanceDataReader as fdr
+import numpy as np
 import pandas as pd
 
 now = pd.Timestamp.now(tz="Asia/Seoul").tz_localize(None)
@@ -325,7 +326,7 @@ def cross_ma20(df):
     return None
 
 # ===== 추세 판단 =====
-# 고점끼리 이은 선과 저점끼리 이은 선이 둘 다 오르면 상승, 둘 다 내리면 하락, 서로 다르면 변동
+# 캔들 몸통(꼬리 제외)의 고점끼리 이은 선과 저점끼리 이은 선이 둘 다 오르면 상승, 둘 다 내리면 하락, 서로 다르면 변동
 def swing_points(h, l, start, end):
     """start~end 안의 고점·저점 위치. 앞뒤 PIVOT일 중 가장 높은(낮은) 날. 마지막 며칠은 앞쪽만 비교."""
     highs, lows = [], []
@@ -364,7 +365,8 @@ FLOW = {("하락", "상승"): "상승 전환", ("상승", "상승"): "상승 지
         ("상승", "변동"): "상승 후 변동", ("하락", "변동"): "하락 후 변동", ("변동", "변동"): "변동 지속"}
 
 def trend_of(df):
-    h, l = df["High"].to_numpy(), df["Low"].to_numpy()
+    o, c = df["Open"].to_numpy(), df["Close"].to_numpy()
+    h, l = np.maximum(o, c), np.minimum(o, c)        # 꼬리는 빼고 캔들 몸통의 위끝·아래끝
     last = len(df) - 1
     now_label, hi, lo = trend_at(h, l, last)
     lines = {}
@@ -472,7 +474,7 @@ dt{color:var(--sub);font-size:13px}dd{margin:0;font-weight:600;font-size:14px}.f
 <h1>기준선 스캐너</h1><p class="sub" id="sub"></p><!--NAV--><div id="warn"></div>
 <div class="bar"><div class="tabs" id="tabs"></div><div class="tabs f" id="filters"></div><div class="tabs f" id="trends" aria-label="추세"></div><div class="tabs f" id="sectors" aria-label="섹터"></div><input id="q" type="search" placeholder="종목 이름이나 코드 찾기" aria-label="종목 찾기"></div>
 <p id="what" aria-live="polite"></p><section id="list"></section><button id="more" hidden></button>
-<footer>추세: 최근 20거래일의 고점끼리 이은 선과 저점끼리 이은 선이 둘 다 오르면 상승, 둘 다 내리면 하락, 서로 다르거나 거의 수평이면 변동입니다. 그 앞 20거래일(21~40거래일 전)도 같은 방법으로 보고 "앞 → 최근"으로 이름을 붙입니다: 하락→상승은 상승 전환, 상승→하락은 하락 전환, 상승→상승은 상승 지속, 하락→하락은 하락 지속, 변동→상승은 변동 후 상승, 변동→하락은 변동 후 하락, 상승→변동·하락→변동은 상승 후 변동·하락 후 변동, 변동→변동은 변동 지속입니다. 차트의 빨간 선은 오르는 선, 파란 선은 내리는 선이고, 흐린 점선은 앞 20일의 선입니다(차트에 그 기간이 보이는 분류만).<br>조건에 맞는 모양을 찾아 줄 뿐, 매수 추천이 아닙니다. 주문 전에 증권사 앱에서 현재가와 공시를 확인하세요.</footer>
+<footer>추세: 꼬리는 빼고 캔들 몸통의 위끝(시가·종가 중 높은 값)과 아래끝(낮은 값)으로 봅니다. 최근 20거래일의 몸통 고점끼리 이은 선과 몸통 저점끼리 이은 선이 둘 다 오르면 상승, 둘 다 내리면 하락, 서로 다르거나 거의 수평이면 변동입니다. 그 앞 20거래일(21~40거래일 전)도 같은 방법으로 보고 "앞 → 최근"으로 이름을 붙입니다: 하락→상승은 상승 전환, 상승→하락은 하락 전환, 상승→상승은 상승 지속, 하락→하락은 하락 지속, 변동→상승은 변동 후 상승, 변동→하락은 변동 후 하락, 상승→변동·하락→변동은 상승 후 변동·하락 후 변동, 변동→변동은 변동 지속입니다. 차트의 빨간 선은 오르는 선, 파란 선은 내리는 선이고, 흐린 점선은 앞 20일의 선입니다(차트에 그 기간이 보이는 분류만).<br>조건에 맞는 모양을 찾아 줄 뿐, 매수 추천이 아닙니다. 주문 전에 증권사 앱에서 현재가와 공시를 확인하세요.</footer>
 </main><script>
 const D=__DATA__;
 const S=[["buy",`첫 돌파 ${D.rule.above}% 이내`,`기준봉 이후 처음으로 양봉이 기준선을 넘었고, 아직 기준선 가까이에 있는 종목입니다.`],
