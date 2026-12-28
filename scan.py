@@ -116,6 +116,7 @@ def page_text(res):
 def naver_industry():
     """네이버 업종 목록 → 업종마다 속한 종목. {종목코드: 업종 이름}"""
     res = requests.get(f"{NAVER}/sise/sise_group.naver", params={"type": "upjong"}, headers={"User-Agent": "Mozilla/5.0"})
+    print(f"  네이버 업종 목록: HTTP {res.status_code}, {len(res.content):,}바이트, 주소 {res.url}")
     res.raise_for_status()
     groups = dict(re.findall(r'sise_group_detail\.naver\?type=upjong&(?:amp;)?no=(\d+)"[^>]*>\s*([^<]+?)\s*<', page_text(res)))
     def members(no):
@@ -127,6 +128,8 @@ def naver_industry():
             except Exception:
                 time.sleep(1 + attempt)
         return no, set()
+    if not groups:
+        print("  업종 링크를 찾지 못했습니다. 페이지 앞부분:", page_text(res)[:300].replace("\n", " "))
     found = {}
     with ThreadPoolExecutor(max_workers=6) as pool:
         for no, codes in pool.map(members, groups):
@@ -139,7 +142,10 @@ def wics_sector():
     url = "http://www.wiseindex.com/Index/GetIndexComponets"
     for back in range(10):                       # 주말·휴일이면 하루씩 앞으로
         dt = (now - pd.Timedelta(days=back)).strftime("%Y%m%d")
-        if requests.get(url, params={"ceil_yn": 0, "dt": dt, "sec_cd": "G10"}).json().get("list"):
+        res = requests.get(url, params={"ceil_yn": 0, "dt": dt, "sec_cd": "G10"})
+        if back == 0:
+            print(f"  WICS: HTTP {res.status_code}, {len(res.content):,}바이트, 앞부분 {res.text[:120]!r}")
+        if res.json().get("list"):
             break
     else:
         return {}
@@ -153,12 +159,12 @@ try:
     INDUSTRY, n_groups = naver_industry()
 except Exception as e:
     INDUSTRY, n_groups = {}, 0
-    print("네이버 업종을 받지 못했습니다:", type(e).__name__)
+    print("네이버 업종을 받지 못했습니다:", repr(e)[:300])
 try:
     WICS = wics_sector()
 except Exception as e:
     WICS = {}
-    print("WICS 섹터를 받지 못했습니다:", type(e).__name__)
+    print("WICS 섹터를 받지 못했습니다:", repr(e)[:300])
 
 # WICS에 없는 종목: 같은 네이버 업종에서 가장 많은 섹터
 by_industry = {}
@@ -167,20 +173,62 @@ for code, ind in INDUSTRY.items():
         by_industry.setdefault(ind, []).append(WICS[code])
 MAJOR = {ind: max(set(v), key=v.count) for ind, v in by_industry.items()}
 
-PRODUCT = {}
+# 위 두 곳을 모두 받지 못한 날에만 쓰는 예전 방식 (KRX 상장정보의 표준산업분류 이름으로 묶기)
+BY_INDUSTRY = [
+    ("제약·바이오", ["의약", "자연과학"]), ("의료기기", ["의료용 기기"]),
+    ("반도체", ["반도체"]), ("2차전지", ["이차전지"]),
+    ("자동차", ["자동차"]), ("조선·항공·방산", ["선박", "항공기", "무기", "운송장비"]),
+    ("통신·네트워크", ["통신 및 방송 장비", "전기 통신업"]),
+    ("전력·전기장비", ["전동기", "전기장비", "케이블", "조명장치", "전기업"]),
+    ("전자부품·디스플레이", ["전자부품", "컴퓨터 및 주변장치", "영상 및 음향기기", "사진장비", "가정용 기기", "마그네틱"]),
+    ("게임·콘텐츠·광고", ["영화", "텔레비전", "오디오물", "창작", "광고", "출판업", "기록매체", "스포츠", "오락"]),
+    ("건설·건자재", ["건설", "건축", "공사업", "시멘트", "유리", "비금속 광물", "요업", "목재", "나무", "부동산", "구조용 금속"]),
+    ("철강·금속", ["철강", "비철금속", "금속 가공", "금속 주조"]),
+    ("화학·소재", ["화학", "플라스틱", "고무", "석유", "섬유제품", "직물", "펄프", "종이", "비료"]),
+    ("금융·지주", ["금융", "신탁", "은행", "보험", "회사 본부"]),
+    ("기계·장비", ["기계", "측정"]),
+    ("음식료", ["식품", "음료", "식료품", "사료", "육류", "수산물", "과실", "곡물", "유지", "작물", "담배", "농·축산물"]),
+    ("의류·생활·유통", ["의복", "의류", "섬유", "가죽", "신발", "가구", "생활용품", "도매업", "소매업", "중개업", "귀금속", "그외 기타 제품", "운동"]),
+    ("소프트웨어·인터넷", ["인터넷", "프로그래밍", "정보 서비스"]),
+]
+# 주요 제품에 이 글자가 있으면 더 정확한 섹터로 바꿈 (가장 먼저 적힌 제품을 따름)
+BY_PRODUCT = {"반도체": "반도체", "웨이퍼": "반도체", "2차전지": "2차전지", "이차전지": "2차전지", "리튬": "2차전지",
+              "로봇": "로봇", "디스플레이": "전자부품·디스플레이", "LCD": "전자부품·디스플레이", "OLED": "전자부품·디스플레이",
+              "화장품": "화장품", "게임": "게임·콘텐츠·광고", "의료기기": "의료기기", "의약": "제약·바이오"}
+KEEP = {"제약·바이오", "의료기기", "반도체", "2차전지", "자동차", "조선·항공·방산", "게임·콘텐츠·광고", "금융·지주", "음식료"}
+
+def old_sector(industry, product):
+    if "소프트웨어" in industry:                     # '전자부품, 컴퓨터...' 같은 이름과 섞이지 않게 먼저 확인
+        sector = "소프트웨어·인터넷"
+    else:
+        sector = next((s for s, words in BY_INDUSTRY if any(w in industry for w in words)), "기타 서비스")
+    if sector in KEEP:
+        return sector
+    found = [(product.find(w), s) for w, s in BY_PRODUCT.items() if w in product[:20]]   # 앞쪽에 적힌 대표 제품만
+    return min(found)[1] if found else sector
+
+PRODUCT, KSIC = {}, {}
 try:
     desc = fdr.StockListing("KRX-DESC").fillna("")
-    col = "Products" if "Products" in desc.columns else "Industry"
-    PRODUCT = dict(zip(desc["Code"], desc[col].astype(str)))
+    if "Products" in desc.columns:
+        PRODUCT = dict(zip(desc["Code"], desc["Products"].astype(str)))
+        KSIC = dict(zip(desc["Code"], desc["Industry"].astype(str)))
+    else:
+        PRODUCT = dict(zip(desc["Code"], desc["Industry"].astype(str)))
+        KSIC = dict(zip(desc["Code"], desc["Sector"].astype(str)))
 except Exception as e:
     print("주요 제품 정보를 받지 못했습니다:", type(e).__name__)
 
 def sector_of(code):
     industry = INDUSTRY.get(code, "")
-    sector = WICS.get(code) or MAJOR.get(industry) or (industry if not WICS else "") or "분류 없음"
-    return sector, industry, PRODUCT.get(code, "")
+    sector = WICS.get(code) or MAJOR.get(industry) or (industry if not WICS else "")
+    if not sector and not INDUSTRY and not WICS and code in KSIC:     # 둘 다 실패한 날만
+        return old_sector(KSIC[code], PRODUCT.get(code, "")), KSIC[code], PRODUCT.get(code, "")
+    return sector or "분류 없음", industry, PRODUCT.get(code, "")
 
 SECTOR = {code: sector_of(code) for code in INFO}
+if not INDUSTRY and not WICS:
+    print("※ 네이버 업종·WICS를 모두 받지 못해 오늘은 예전 방식(표준산업분류 이름)으로 섹터를 나눴습니다.")
 print(f"분류: 네이버 업종 {n_groups}개 ({sum(c in INDUSTRY for c in INFO)}종목), "
       f"WICS 섹터 {sum(c in WICS for c in INFO)}종목 + 업종으로 채움 {sum(c not in WICS and SECTOR[c][0] != '분류 없음' for c in INFO)}종목, "
       f"분류 없음 {sum(SECTOR[c][0] == '분류 없음' for c in INFO)}종목")
