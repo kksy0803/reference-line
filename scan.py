@@ -106,39 +106,61 @@ print(f"사용할 종목 {len(data)}개, 받지 못한 종목 {len(INFO) - recei
 # ===== 섹터 나누기 =====
 # 이름에 들어간 글자로 추측하지 않고, 실제로 쓰는 분류를 받아 옵니다.
 #  - 섹터: WICS(에프앤가이드 산업분류) 10개 섹터 — 국내 증권사 리포트·지수에서 쓰는 기준
-#  - 업종: 네이버 증권 업종 — 증권사 앱·네이버 증권에서 보는 세부 업종
+#  - 업종: 네이버 증권 업종(79개) — 증권사 앱·네이버 증권에서 보는 세부 업종
 # WICS에 없는 종목은 같은 네이버 업종 종목들이 가장 많이 속한 섹터를 따릅니다.
 WICS_CODES = {"G10": "에너지", "G15": "소재", "G20": "산업재", "G25": "경기관련소비재", "G30": "필수소비재",
               "G35": "건강관리", "G40": "금융", "G45": "IT", "G50": "커뮤니케이션서비스", "G55": "유틸리티"}
-NAVER = "https://finance.naver.com"
+def walk(obj):
+    """JSON 안의 모든 사전(dict)을 차례로 꺼냄 (응답 모양이 바뀌어도 읽을 수 있게)."""
+    if isinstance(obj, dict):
+        yield obj
+        obj = list(obj.values())
+    if isinstance(obj, list):
+        for x in obj:
+            yield from walk(x)
 
-def page_text(res):
-    """네이버 증권 페이지는 EUC-KR이라 글자가 깨지지 않게 직접 풉니다."""
-    head = (res.headers.get("content-type", "") + res.content[:3000].decode("ascii", "ignore")).lower()
-    return res.content.decode("cp949" if ("euc-kr" in head or "ks_c_5601" in head) else "utf-8", errors="replace")
+ID_KEYS = ("no", "industryCode", "upjongCode", "groupNo", "code", "id")
+NAME_KEYS = ("name", "industryName", "upjongName", "groupName", "korName")
+API = "https://m.stock.naver.com/api/stocks/industry"
+JSON_HEAD = {"User-Agent": "Mozilla/5.0", "Accept": "application/json"}
 
 def naver_industry():
-    """네이버 업종 목록 → 업종마다 속한 종목. {종목코드: 업종 이름}"""
-    res = requests.get(f"{NAVER}/sise/sise_group.naver", params={"type": "upjong"}, headers={"User-Agent": "Mozilla/5.0"})
-    print(f"  네이버 업종 목록: HTTP {res.status_code}, {len(res.content):,}바이트, 주소 {res.url}")
+    """네이버 증권 업종 목록 → 업종마다 속한 종목. {종목코드: 업종 이름}
+    2026년 11월 네이버 증권 개편으로 예전 페이지(finance.naver.com/sise/sise_group)는 새 사이트로 넘어가므로
+    새 사이트 화면이 쓰는 JSON(m.stock.naver.com/api/stocks/industry)을 읽습니다."""
+    res = requests.get(API, headers=JSON_HEAD)
+    print(f"  네이버 업종 목록: HTTP {res.status_code}, {len(res.content):,}바이트, 앞부분 {res.text[:150]!r}")
     res.raise_for_status()
-    groups = dict(re.findall(r'sise_group_detail\.naver\?type=upjong&(?:amp;)?no=(\d+)"[^>]*>\s*([^<]+?)\s*<', page_text(res)))
+    groups = {}
+    for d in walk(res.json()):
+        no = next((str(d[k]) for k in ID_KEYS if str(d.get(k, "")).isdigit()), None)
+        name = next((d[k].strip() for k in NAME_KEYS if isinstance(d.get(k), str) and d[k].strip()), None)
+        if no and name and not re.fullmatch(r"\d{6}", no):          # 6자리면 종목코드이므로 제외
+            groups.setdefault(no, name)
     def members(no):
-        for attempt in range(3):
-            try:
-                r = session().get(f"{NAVER}/sise/sise_group_detail.naver", params={"type": "upjong", "no": no})
-                r.raise_for_status()
-                return no, set(re.findall(r'/item/main\.naver\?code=(\d{6})', page_text(r)))
-            except Exception:
-                time.sleep(1 + attempt)
-        return no, set()
-    if not groups:
-        print("  업종 링크를 찾지 못했습니다. 페이지 앞부분:", page_text(res)[:300].replace("\n", " "))
+        codes = set()
+        for page in range(1, 31):                    # 100종목씩, 새 종목이 안 나올 때까지
+            for attempt in range(3):
+                try:
+                    r = session().get(f"{API}/{no}", params={"page": page, "pageSize": 100}, headers=JSON_HEAD)
+                    r.raise_for_status()
+                    break
+                except Exception:
+                    time.sleep(1 + attempt)
+            else:
+                return no, codes
+            got = set(re.findall(r'"(\d{6})"', r.text)) & set(INFO)
+            if not got - codes:
+                break
+            codes |= got
+        return no, codes
     found = {}
     with ThreadPoolExecutor(max_workers=6) as pool:
         for no, codes in pool.map(members, groups):
             for code in codes:
-                found.setdefault(code, groups[no].strip())
+                found.setdefault(code, groups[no])
+    if not found:
+        print("  업종별 종목을 찾지 못했습니다. 업종 수:", len(groups))
     return found, len(groups)
 
 def wics_sector():
