@@ -299,6 +299,11 @@ details.tv summary::before{content:"▸";font-size:12px}details.tv[open] summary
 
 button.link{background:none;border:0;padding:0;min-height:0;color:inherit;text-decoration:underline;text-underline-offset:3px;font-weight:600;cursor:pointer}
 nav.top{display:flex;flex-wrap:wrap;gap:6px 14px;margin:2px 0 10px;font-size:14px}
+.minis{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px;margin:10px 0 6px}
+button.mini{display:block;text-align:left;padding:8px 8px 6px;min-height:0;border-radius:8px;border:1px solid var(--rule);background:var(--card);color:var(--ink);font-size:13px}
+button.mini:hover{border-color:var(--zero)}button.mini.sel{outline:2px solid var(--ink);outline-offset:1px}
+button.mini svg{display:block;width:100%;height:auto;margin:4px 0 2px}.mt{display:flex;justify-content:space-between;gap:6px;font-weight:700}
+.mn{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.mr{font-size:12px}
 </style></head><body>
 __BODY__
 <script>
@@ -378,6 +383,40 @@ const on=ev=>{tip.replaceChildren(el("b","",x.name),el("div","",NAMES[x.stage]),
 c.addEventListener("pointermove",on);c.addEventListener("pointerleave",()=>tip.style.display="none");
 c.addEventListener("click",()=>{pick={code:x.code,stage:x.stage};draw();const pb=$("pick");if(pb.scrollIntoView)pb.scrollIntoView({behavior:"smooth",block:"nearest"})});svg.append(c)})});
 box.append(svg,tip);const out=f.filter(x=>x.days[k-1]<lo||x.days[k-1]>hi).length;if(out)box.append(el("p","cap",`속이 빈 점 ${out}개는 범위 밖이라 양 끝에 모아 그렸습니다. 눌러서 실제 값을 보세요.`))}
+// ===== 날짜 화면: 분류별로 종목 하나하나의 변화 =====
+function stageCharts(box,rows,k){box.replaceChildren();box.className="";
+const f=rows.filter(x=>!x.missing&&k>0&&x.days.length>=Math.min(k,1));
+if(!k||!f.length){const c=el("div","chart");c.append(el("div","empty",k?"그릴 종목이 없습니다.":"아직 다음 거래일이 지나지 않아 그릴 결과가 없습니다."));box.append(c);return}
+const vals=f.flatMap(x=>x.days.slice(0,k)).sort((a,b)=>a-b),q=p=>vals[Math.min(vals.length-1,Math.max(0,Math.round(p*(vals.length-1))))];
+let lo=Math.min(-R.stop-1,q(.01)),hi=Math.max(R.take+1,q(.99));const tk=niceTicks(lo,hi);lo=tk[0];hi=tk[tk.length-1];
+const col=x=>x.rule===1?"var(--take)":x.rule===-1?"var(--stop)":"var(--zero)";
+const res=x=>x.rule===1?`익절 ${x.ruleDay}일째`:x.rule===-1?`손절 ${x.ruleDay}일째`:x.days.length>=N?"안 닿음":"진행 중";
+ORDER.forEach(s=>{const g=f.filter(x=>x.stage===s);if(!g.length)return;const last=x=>x.days[Math.min(k,x.days.length)-1];g.sort((a,b)=>last(b)-last(a));
+const sec=el("section","chart");const mean=avg(g.map(last));
+sec.append(el("h3","",`${NAMES[s]} · ${g.length}종목`),el("p","cap",`${k}일째 평균 ${pct(mean)} · 익절 먼저 ${g.filter(x=>x.rule===1).length} · 손절 먼저 ${g.filter(x=>x.rule===-1).length}. 가는 선이 종목 하나, 굵은 선이 평균입니다. 아래 카드를 누르면 그 종목의 일봉 차트가 열립니다.`));
+// 겹쳐 그린 차트
+const W=Math.max(320,box.clientWidth-24),H=W<560?200:230,m={l:44,r:62,t:8,b:24},iw=W-m.l-m.r,ih=H-m.t-m.b;
+const X=i=>m.l+iw*i/N,Y=v=>m.t+ih*(1-(Math.max(lo,Math.min(hi,v))-lo)/(hi-lo));const svg=sv("svg",{viewBox:`0 0 ${W} ${H}`,role:"img","aria-label":`${NAMES[s]} 종목별 경로`});
+tk.forEach(t=>{svg.append(sv("line",{x1:m.l,x2:m.l+iw,y1:Y(t),y2:Y(t),stroke:t===0?"var(--zero)":"var(--grid)","stroke-width":t===0?1.5:1,"stroke-dasharray":t===0?"4 3":""}));svg.append(sv("text",{x:m.l-6,y:Y(t)+4,"text-anchor":"end"},(t>0?"+":"")+t+"%"))});
+[[R.take,"var(--take)"],[-R.stop,"var(--stop)"]].forEach(([v,c])=>svg.append(sv("line",{x1:m.l,x2:m.l+iw,y1:Y(v),y2:Y(v),stroke:c,"stroke-dasharray":"2 4"})));
+for(let i=0;i<=N;i++)svg.append(sv("text",{x:X(i),y:H-6,"text-anchor":"middle"},i?i+"일":"산 날"));
+g.forEach(x=>{const p=sv("polyline",{points:[0,...x.days.slice(0,k)].map((v,i)=>X(i)+","+Y(v)).join(" "),fill:"none",stroke:col(x),"stroke-width":1.2,opacity:.45,"stroke-linejoin":"round"});p.append(sv("title",{},`${x.name} ${pct(last(x))}`));svg.append(p)});
+const ap=[0];for(let i=0;i<k;i++)ap.push(avg(g.filter(x=>x.days.length>i).map(x=>x.days[i])));
+svg.append(sv("polyline",{points:ap.map((v,i)=>X(i)+","+Y(v)).join(" "),fill:"none",stroke:"var(--card)","stroke-width":6,"stroke-linejoin":"round"}));
+svg.append(sv("polyline",{points:ap.map((v,i)=>X(i)+","+Y(v)).join(" "),fill:"none",stroke:"var(--ink)","stroke-width":3,"stroke-linejoin":"round"}));
+svg.append(sv("text",{x:X(ap.length-1)+8,y:Y(ap[ap.length-1])+4,class:"lab"},"평균 "+pct(ap[ap.length-1])));sec.append(svg);
+// 종목 카드
+const grid=el("div","minis");g.forEach(x=>{const b=el("button","mini"),sel=pick&&pick.code===x.code&&pick.stage===x.stage;if(sel)b.classList.add("sel");
+const top=el("div","mt");top.append(el("span","mn",x.name),el("span",cls(last(x)),pct(last(x))));
+const w=160,h=56,xx=i=>4+(w-8)*i/N,yy=v=>4+(h-8)*(1-(Math.max(lo,Math.min(hi,v))-lo)/(hi-lo));const ms=sv("svg",{viewBox:`0 0 ${w} ${h}`,"aria-hidden":"true"});
+ms.append(sv("line",{x1:0,x2:w,y1:yy(0),y2:yy(0),stroke:"var(--zero)","stroke-dasharray":"3 3"}));
+[[R.take,"var(--take)"],[-R.stop,"var(--stop)"]].forEach(([v,c])=>ms.append(sv("line",{x1:0,x2:w,y1:yy(v),y2:yy(v),stroke:c,"stroke-dasharray":"1 3"})));
+const pts=[0,...x.days.slice(0,k)];ms.append(sv("polyline",{points:pts.map((v,i)=>xx(i)+","+yy(v)).join(" "),fill:"none",stroke:col(x),"stroke-width":2,"stroke-linejoin":"round","stroke-linecap":"round"}));
+pts.forEach((v,i)=>{if(i)ms.append(sv("circle",{cx:xx(i),cy:yy(v),r:2.2,fill:col(x)}))});
+b.append(top,ms,el("div","mr "+(x.rule===1?"u":x.rule===-1?"d":"m"),res(x)));b.setAttribute("aria-label",`${x.name} ${pct(last(x))} ${res(x)}, 일봉 차트 열기`);
+b.onclick=()=>{pick={code:x.code,stage:x.stage};draw();const pb=$("pick");if(pb.scrollIntoView)pb.scrollIntoView({behavior:"smooth",block:"start"})};grid.append(b)});
+sec.append(grid);box.append(sec)});
+const miss=rows.filter(x=>x.missing).length;if(miss)box.append(el("p","cap",`주가가 없는 종목 ${miss}개(거래정지·상장폐지 등)는 빠져 있습니다.`))}
 // ===== 날짜 페이지: 종목 캔들 차트 =====
 function candleChart(box,x){
 const B=x.bars,at=x.at,n=B.length;box.hidden=false;
@@ -412,7 +451,7 @@ $("daywhat").replaceChildren(el("span",R.passed>=N?"tag":"tag ing",R.passed>=N?"
 lineChart($("pathDay"),"분류별 평균 수익률 경로",R.passed>=N?"이 목록의 분류별 평균입니다. 산 날 종가를 0%로 둡니다.":`지금까지 지난 ${k}거래일까지만 그렸습니다.`,pathSeries(rows,k),N);
 const here=ORDER.filter(s=>rows.some(x=>x.stage===s));if(st!=="전체"&&!here.includes(st))st="전체";
 $("st").replaceChildren(...["전체",...here].map(s=>{const e=el("button","",s==="전체"?`전체 ${rows.length}`:`${NAMES[s]} ${rows.filter(x=>x.stage===s).length}`);e.setAttribute("aria-pressed",st===s);e.onclick=()=>{st=s;draw()};return e}));
-const shown=rows.filter(x=>st==="전체"||x.stage===st);dotChart($("dots"),shown,k);
+const shown=rows.filter(x=>st==="전체"||x.stage===st);stageCharts($("dots"),shown,k);
 const px=pick&&shown.find(r=>r.code===pick.code&&r.stage===pick.stage&&!r.missing);if(px)candleChart($("pick"),px);else{$("pick").hidden=true;$("pick").replaceChildren()}
 let b=head($("daysum"),["분류","건수",`지금까지 평균 (${k}일째)`,"오른 비율","주간 최고 평균","주간 최저 평균",`+${R.take}% 먼저`,`-${R.stop}% 먼저`]);
 const part=g=>{const f=g.filter(x=>!x.missing&&k>0&&x.days.length>=k),v=f.map(x=>x.days[k-1]);return{n:f.length,mean:avg(v),win:f.length?v.filter(x=>x>0).length/f.length*100:null,hi:avg(f.map(x=>x.hi)),lo:avg(f.map(x=>x.lo)),take:f.filter(x=>x.rule===1).length,stop:f.filter(x=>x.rule===-1).length}};
@@ -446,7 +485,7 @@ body_index = r'''<main><h1>결과 추적</h1><nav class="top"><a href="../">← 
 body_day = r'''<main><h1>__DAY__ 목록 결과</h1><nav class="top"><a href="./">← 결과 추적 첫 화면</a><a href="../">스캐너 화면</a><span class="m" id="sub"></span></nav>
 <p class="sub" id="daywhat"></p><div class="tabs" id="mk" aria-label="시장"></div>
 <div class="chart" id="pathDay"></div><details class="tv"><summary>분류별 성적을 표로 보기</summary><div class="box"><table id="daysum"></table></div></details>
-<div class="tabs" id="st" aria-label="분류"></div><div class="chart" id="dots"></div><div class="chart" id="pick" hidden></div>
+<h2>분류별 종목 변화</h2><div class="tabs" id="st" aria-label="분류"></div><div class="chart" id="pick" hidden></div><div id="dots"></div>
 <details class="tv"><summary>종목별 결과를 표로 보기 (이름을 누르면 차트)</summary><div class="box"><table id="rows"></table></div></details>
 <footer>지난 움직임일 뿐 앞으로의 수익을 뜻하지 않습니다. 수수료와 세금(매도 0.2%)은 빠져 있습니다.</footer></main>'''
 import hashlib
