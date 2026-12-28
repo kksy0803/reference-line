@@ -16,6 +16,10 @@ MA20_RECENT = 5       # 20일선: 최근 며칠 안에 종가가 처음 돌파�
 MA20_QUIET = 20       # 20일선: 돌파하기 전 며칠 동안 종가가 한 번도 선 위에 마감하지 않았어야 하는가
 MA20_KEEP = False     # 20일선: True면 오늘 종가도 20일선 위에 있는 종목만
 
+TREND_DAYS = 20      # 추세: 최근 며칠 안의 고점·저점으로 볼 것인가 (이전 추세는 그 앞 같은 길이)
+PIVOT = 2            # 추세: 앞뒤 며칠보다 높으면 고점, 낮으면 저점으로 볼 것인가
+FLAT = 0.5           # 추세: 두 고점(저점) 차이가 이 % 이내면 수평으로 보고 '변동'으로 판단
+
 TAKE_PROFIT = 4.0     # 화면에 보여 줄 익절 가격 (%)
 STOP_LOSS = 2.0       # 화면에 보여 줄 손절 가격 (%)
 
@@ -298,6 +302,50 @@ def cross_ma20(df):
         return b, line
     return None
 
+# ===== 추세 판단 =====
+# 고점끼리 이은 선과 저점끼리 이은 선이 둘 다 오르면 상승, 둘 다 내리면 하락, 서로 다르면 변동
+def swing_points(h, l, start, end):
+    """start~end 안의 고점·저점 위치. 앞뒤 PIVOT일 중 가장 높은(낮은) 날. 마지막 며칠은 앞쪽만 비교."""
+    highs, lows = [], []
+    for i in range(max(start, PIVOT), end + 1):
+        left, right = slice(i - PIVOT, i), slice(i + 1, min(len(h), i + PIVOT + 1))
+        if h[i] > h[left].max() and (right.start >= right.stop or h[i] >= h[right].max()):
+            highs.append(i)
+        if l[i] < l[left].min() and (right.start >= right.stop or l[i] <= l[right].min()):
+            lows.append(i)
+    return highs, lows
+
+def two_points(found, values, start, end, pick):
+    """마지막 두 고점(저점). 하나 이하로만 나오면 구간 앞쪽 절반과 뒤쪽 절반의 가장 높은(낮은) 날."""
+    if len(found) >= 2:
+        return found[-2], found[-1]
+    mid = (start + end) // 2
+    a, b = values[start:mid + 1], values[mid + 1:end + 1]
+    return start + int(pick(a)), mid + 1 + int(pick(b))
+
+def direction(values, i, j):
+    change = (values[j] / values[i] - 1) * 100
+    return 1 if change > FLAT else -1 if change < -FLAT else 0
+
+def trend_at(h, l, end):
+    start = end - TREND_DAYS + 1
+    highs, lows = swing_points(h, l, start, end)
+    hi = two_points(highs, h, start, end, lambda v: v.argmax())
+    lo = two_points(lows, l, start, end, lambda v: v.argmin())
+    dh, dl = direction(h, *hi), direction(l, *lo)
+    label = "상승" if dh > 0 and dl > 0 else "하락" if dh < 0 and dl < 0 else "변동"
+    return label, (hi, dh), (lo, dl)
+
+def trend_of(df):
+    h, l = df["High"].to_numpy(), df["Low"].to_numpy()
+    last = len(df) - 1
+    now_label, hi, lo = trend_at(h, l, last)
+    before = trend_at(h, l, last - TREND_DAYS)[0] if last - TREND_DAYS >= TREND_DAYS + PIVOT else ""
+    turn = ("상승 전환" if before == "하락" and now_label == "상승" else
+            "하락 전환" if before == "상승" and now_label == "하락" else "")
+    lines = {k: [[int(i), round(float(v[i]), 2)] for i in pts] + [d] for k, (pts, d), v in (("hi", hi, h), ("lo", lo, l))}
+    return {"trend": now_label, "trendBefore": before, "turn": turn}, lines
+
 last_day = max(df.index[-1] for df in data.values())
 items = []
 for stock_code, df in data.items():
@@ -307,11 +355,14 @@ for stock_code, df in data.items():
     c, v = df["Close"], df["Volume"]
     ohlcv = df[["Open", "High", "Low", "Close", "Volume"]].astype(float).round(2)
     sector, industry, product = SECTOR.get(stock_code, ("분류 없음", "", ""))
+    trend, trend_lines = trend_of(df)
+    first = len(items)
     base = {"code": stock_code, "name": name, "market": market_name, "warn": warn,
             "sector": sector, "industry": industry, "product": product[:60],
             "price": float(c.iloc[-1]), "change": float((c.iloc[-1] / c.iloc[-2] - 1) * 100),
             "vol": float(v.iloc[-1] / v.iloc[-21:-1].mean()),
-            "money": float(c.iloc[-1] * v.iloc[-1])}      # 거래대금(대략)
+            "money": float(c.iloc[-1] * v.iloc[-1]),      # 거래대금(대략)
+            **trend}
 
     found = current_stage(df)
     if found:
@@ -343,6 +394,9 @@ for stock_code, df in data.items():
         items.append({**base, "stage": "secret", "line": float(level), "above": float((c.iloc[-1] / level - 1) * 100),
                       "top": float(c.iloc[-2]), "prevRise": float((c.iloc[-2] / c.iloc[-3] - 1) * 100),
                       "lowOk": bool(df["Low"].iloc[-1] >= level), "bars": bars, "ref": len(bars) - 2})
+    for item in items[first:]:                       # 추세선을 이 종목 차트의 봉 위치에 맞춤
+        shift = len(df) - len(item["bars"])
+        item["tl"] = {k: [[i - shift, v] for i, v in pts[:2]] + [pts[2]] for k, pts in trend_lines.items()}
 items.sort(key=lambda x: abs(x["above"]))            # 기준선에 가까운 순서
 
 labels = {"buy": "첫 돌파 (2% 이내)", "over": "첫 돌파 (2% 초과)", "near": "돌파 직전", "long": "세력선", "secret": "시크릿", "ma20": "20일선 돌파"}
@@ -356,7 +410,7 @@ for key, label in labels.items():
 in_session = last_day == now.normalize() and now.hour < 16
 if not in_session:                                # 장이 끝난 뒤에만 저장 (장중 가격은 바뀔 수 있음)
     os.makedirs("history", exist_ok=True)
-    keep = ["stage", "code", "name", "market", "sector", "industry", "price", "line"]
+    keep = ["stage", "code", "name", "market", "sector", "industry", "trend", "turn", "price", "line"]
     saved = pd.DataFrame([{k: x[k] for k in keep} for x in items], columns=keep)
     saved.to_csv(f"history/{last_day:%Y-%m-%d}.csv", index=False, encoding="utf-8-sig")
     print(f"오늘 목록 저장: history/{last_day:%Y-%m-%d}.csv ({len(saved)}건)")
@@ -379,14 +433,14 @@ input{font:inherit;font-size:16px;height:44px;padding:0 12px;border-radius:8px;b
 #what{margin:6px 0 14px;color:var(--sub)}#list{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,330px),1fr));gap:14px}
 article{background:var(--card);border:1px solid var(--rule);border-radius:10px;padding:14px}
 .top{display:flex;justify-content:space-between;gap:10px;align-items:baseline}h2{font-size:18px;margin:0}h2 a{color:inherit;text-underline-offset:3px;text-decoration-color:var(--rule)}
-.code{color:var(--sub);font-size:13px}.price{text-align:right;font-weight:700;white-space:nowrap}.u{color:var(--up)}.d{color:var(--down)}
+.code{color:var(--sub);font-size:13px}.tb{display:inline-block;margin-left:6px;padding:0 6px;border-radius:4px;border:1px solid currentColor;font-size:12px;font-weight:700}.tb.up{color:var(--up)}.tb.down{color:var(--down)}.tb.flat{color:var(--sub)}.tb.turn.up{background:var(--up);border-color:var(--up);color:var(--card)}.tb.turn.down{background:var(--down);border-color:var(--down);color:var(--card)}.price{text-align:right;font-weight:700;white-space:nowrap}.u{color:var(--up)}.d{color:var(--down)}
 svg{display:block;width:100%;height:auto;margin:8px 0}dl{display:grid;grid-template-columns:1fr 1fr;gap:4px 14px;margin:0}dl div{display:flex;justify-content:space-between;border-top:1px solid var(--rule);padding-top:4px}
 dt{color:var(--sub);font-size:13px}dd{margin:0;font-weight:600;font-size:14px}.f{margin-top:8px}.f button{min-height:40px;padding:4px 12px;font-size:14px}.bad{display:inline-block;margin-left:6px;padding:0 6px;border-radius:4px;background:var(--warn);color:var(--warnink);font-size:12px;font-weight:700}@media(max-width:600px){#sectors{flex-wrap:nowrap;overflow-x:auto;padding-bottom:4px}#sectors button{flex:none}}#more[hidden]{display:none}#more:not([hidden]){display:block;margin:18px auto 0}.sec{grid-column:1/-1;font-size:17px;margin:12px 0 -4px;padding-bottom:6px;border-bottom:2px solid var(--ink)}.sec small{color:var(--sub);font-weight:400;font-size:14px;margin-left:6px}.biz{color:var(--sub);font-size:13px;margin:6px 0 0}.names{grid-column:1/-1;background:var(--card);border:1px solid var(--rule);border-radius:10px;padding:14px}.names h3{font-size:17px;margin:0 0 8px}.names h3 small{color:var(--sub);font-weight:400;font-size:14px;margin-left:6px}.names ul{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:0 12px}.names li button{width:100%;text-align:left;border:0;border-bottom:1px solid var(--rule);border-radius:0;background:none;padding:6px 2px;overflow-wrap:anywhere}.names.both{border:2px solid var(--ink)}.names.both ul{grid-template-columns:repeat(auto-fill,minmax(min(100%,280px),1fr))}.names .in{display:block;color:var(--sub);font-size:13px}.none{padding:30px 0;color:var(--sub)}footer{color:var(--sub);font-size:13px;margin-top:26px;border-top:1px solid var(--rule);padding-top:12px}
 </style></head><body><main>
 <h1>기준선 스캐너</h1><p class="sub" id="sub"></p><!--NAV--><div id="warn"></div>
-<div class="bar"><div class="tabs" id="tabs"></div><div class="tabs f" id="filters"></div><div class="tabs f" id="sectors" aria-label="섹터"></div><input id="q" type="search" placeholder="종목 이름이나 코드 찾기" aria-label="종목 찾기"></div>
+<div class="bar"><div class="tabs" id="tabs"></div><div class="tabs f" id="filters"></div><div class="tabs f" id="trends" aria-label="추세"></div><div class="tabs f" id="sectors" aria-label="섹터"></div><input id="q" type="search" placeholder="종목 이름이나 코드 찾기" aria-label="종목 찾기"></div>
 <p id="what" aria-live="polite"></p><section id="list"></section><button id="more" hidden></button>
-<footer>조건에 맞는 모양을 찾아 줄 뿐, 매수 추천이 아닙니다. 주문 전에 증권사 앱에서 현재가와 공시를 확인하세요.</footer>
+<footer>추세: 최근 20거래일의 고점끼리 이은 선과 저점끼리 이은 선이 둘 다 오르면 상승, 둘 다 내리면 하락, 서로 다르거나 거의 수평이면 변동입니다. 그 앞 20거래일이 하락이었다가 상승이 되면 상승 전환, 반대면 하락 전환입니다. 차트의 빨간 선은 오르는 선, 파란 선은 내리는 선입니다.<br>조건에 맞는 모양을 찾아 줄 뿐, 매수 추천이 아닙니다. 주문 전에 증권사 앱에서 현재가와 공시를 확인하세요.</footer>
 </main><script>
 const D=__DATA__;
 const S=[["buy",`첫 돌파 ${D.rule.above}% 이내`,`기준봉 이후 처음으로 양봉이 기준선을 넘었고, 아직 기준선 가까이에 있는 종목입니다.`],
@@ -396,7 +450,12 @@ const S=[["buy",`첫 돌파 ${D.rule.above}% 이내`,`기준봉 이후 처음으
 ["secret","시크릿",`전일 ${D.rule.secret}% 이상 오른 양봉의 몸통 위쪽 1/3 지점보다 위에 오늘 캔들의 몸통이 있는 종목입니다.`],
 ["ma20",`${D.rule.ma20}일선 돌파`,`최근 ${D.rule.ma20recent}거래일 안에 종가가 ${D.rule.ma20}일선을 돌파했고, 그 전 ${D.rule.ma20quiet}거래일 동안은 한 번도 ${D.rule.ma20}일선 위에서 마감하지 않은 종목입니다.${D.rule.ma20keep?" 오늘 종가도 선 위에 있는 종목만 보여 줍니다.":""}`]];
 const $=id=>document.getElementById(id),won=n=>Math.round(n).toLocaleString("ko-KR")+"원",pct=n=>(n>0?"+":"")+n.toFixed(1)+"%";
-let mk="전체",big=false,lim=40,sc="";const ok=x=>(mk==="전체"||x.market===mk)&&(!big||x.money>=1e9);const eok=n=>n>=1e8?Math.round(n/1e8).toLocaleString("ko-KR")+"억 원":"1억 원 미만";
+let mk="전체",big=false,lim=40,sc="",tr="";const ok0=x=>(mk==="전체"||x.market===mk)&&(!big||x.money>=1e9),isTr=(x,t)=>t.endsWith("전환")?x.turn===t:x.trend===t,ok=x=>ok0(x)&&(!tr||isTr(x,tr));
+const TC=t=>t==="상승"||t==="상승 전환"?"up":t==="하락"||t==="하락 전환"?"down":"flat";
+function tlines(x,X,y,clip){if(!x.tl)return"";const n=x.bars.length-1;let s=`<defs><clipPath id="${clip.id}"><rect x="${clip.x}" y="0" width="${clip.w}" height="${clip.h}"/></clipPath></defs><g clip-path="url(#${clip.id})">`;
+["hi","lo"].forEach(k=>{const[a,b,d]=x.tl[k];if(!a||!b||a[0]===b[0])return;const c=d>0?"var(--up)":d<0?"var(--down)":"var(--sub)",k2=(b[1]-a[1])/(b[0]-a[0]),e=a[1]+k2*(n-a[0]);
+s+=`<line x1="${X(a[0])}" y1="${y(a[1])}" x2="${X(b[0])}" y2="${y(b[1])}" stroke="${c}" stroke-width="1.6"/>`;if(n>b[0])s+=`<line x1="${X(b[0])}" y1="${y(b[1])}" x2="${X(n)}" y2="${y(e)}" stroke="${c}" stroke-width="1.2" stroke-dasharray="3 3"/>`;
+[a,b].forEach(p=>s+=`<circle cx="${X(p[0])}" cy="${y(p[1])}" r="2.6" fill="${c}"/>`)});return s+"</g>"}const eok=n=>n>=1e8?Math.round(n/1e8).toLocaleString("ko-KR")+"억 원":"1억 원 미만";
 let cur=(S.find(s=>D.items.some(x=>x.stage===s[0]))||S[0])[0];
 $("sub").textContent=`${D.day} 기준 · ${D.total}개 종목 검사 · 기준봉: 최근 ${D.rule.lookback}거래일 안에 +${D.rule.rise}% 이상 오른 양봉 중 아직 넘지 않은 가장 가까운 것`;
 if(D.note){const w=document.createElement("p");w.className="warn";w.textContent=D.note;$("warn").append(w)}
@@ -406,6 +465,7 @@ function chart(x){const W=340,H=180,L=4,R=58,T=20,B=8,VT=192,VH=44,b=x.bars,hi=M
 let s=`<svg viewBox="0 0 ${W} ${VT+VH+2}" role="img" aria-label="일봉 차트와 거래량">`;
 b.forEach((v,i)=>{const up=v[3]>=v[0],c=up?"var(--up)":"var(--down)",a=y(Math.max(v[0],v[3])),z=y(Math.min(v[0],v[3]));
 s+=`<line x1="${X(i)}" x2="${X(i)}" y1="${y(v[1])}" y2="${y(v[2])}" stroke="${c}"/><rect x="${X(i)-w*.35}" y="${a}" width="${w*.7}" height="${Math.max(1,z-a)}" fill="${c}"/><rect x="${X(i)-w*.35}" y="${VT+VH*(1-v[4]/vm)}" width="${w*.7}" height="${VH*v[4]/vm}" fill="${c}"/>`});
+s+=tlines(x,X,y,{id:"c"+x.code+x.stage,x:L,w:W-R-L+2,h:H+2});
 s+=`<line x1="${L}" x2="${W-R+2}" y1="${VT+VH}" y2="${VT+VH}" stroke="var(--rule)"/><text x="${W-R+5}" y="${VT+12}" font-size="11" fill="var(--sub)">거래량</text><text x="${W-R+5}" y="${VT+27}" font-size="11" fill="var(--ink)">${shares(b[b.length-1][4])}</text>`;
 if(x.ma)return s+`<polyline points="${x.ma.map((v,i)=>X(i)+","+y(v)).join(" ")}" fill="none" stroke="var(--line)" stroke-width="1.6"/><text x="${W-R+5}" y="${y(x.line)+4}" font-size="11" fill="var(--line)">${Math.round(x.line).toLocaleString()}</text></svg>`;
 s+=`<line x1="${X(x.ref)}" x2="${W-R+2}" y1="${y(x.line)}" y2="${y(x.line)}" stroke="var(--line)" stroke-dasharray="5 3"/><text x="${W-R+5}" y="${y(x.line)+4}" font-size="11" fill="var(--line)">${Math.round(x.line).toLocaleString()}</text>`;
@@ -414,6 +474,8 @@ s+=m(x.ref,x.top?"전일":"기준봉");const z=x.top||x.line*(1+D.rule.above/100
 function draw(){const q=$("q").value.trim().toLowerCase();$("tabs").replaceChildren(...S.map(s=>{const n=D.items.filter(x=>ok(x)&&x.stage===s[0]).length,e=el("button","",`${s[1]} ${n}`);e.setAttribute("aria-pressed",!q&&s[0]===cur);e.onclick=()=>{cur=s[0];lim=40;sc="";$("q").value="";draw()};return e}));
 const nb=el("button","","이름 목록");nb.setAttribute("aria-pressed",!q&&cur==="names");nb.onclick=()=>{cur="names";sc="";$("q").value="";draw()};$("tabs").prepend(nb);
 const fb=(t,on,f)=>{const e=el("button","",t);e.setAttribute("aria-pressed",on);e.onclick=()=>{f();lim=40;draw()};return e};$("filters").replaceChildren(...["전체","코스닥","코스피"].filter(m=>m==="전체"||D.items.some(x=>x.market===m)).map(m=>fb(m,mk===m,()=>mk=m)),fb("거래대금 10억 이상만",big,()=>big=!big));
+{const base=D.items.filter(x=>ok0(x)&&(q?(x.name+x.code).toLowerCase().includes(q):cur==="names"||x.stage===cur));
+$("trends").replaceChildren(fb("모든 추세",!tr,()=>tr=""),...["상승 전환","상승","변동","하락","하락 전환"].map(t=>fb(`${t} ${base.filter(x=>isTr(x,t)).length}`,tr===t,()=>tr=t)))}
 if(cur==="names"&&!q){$("sectors").replaceChildren();$("more").hidden=true;$("what").textContent="두 가지 이상에 겹친 종목과, 분류별 종목 이름입니다. 이름을 누르면 차트를 볼 수 있습니다.";
 const open1=x=>{$("q").value=x.code;draw();scrollTo(0,0)},by={};D.items.filter(ok).forEach(x=>(by[x.code]=by[x.code]||[]).push(x));
 const dup=Object.values(by).filter(v=>v.length>1).sort((a,b)=>b.length-a.length||a[0].name.localeCompare(b[0].name,"ko")),B=el("section","names both"),bh=el("h3","","겹치는 종목");bh.append(el("small","",dup.length+"개"));B.append(bh);
@@ -425,10 +487,10 @@ const cnt={};it.forEach(x=>cnt[x.sector]=(cnt[x.sector]||0)+1);const ord=Object.
 $("sectors").replaceChildren(...(it.length?[fb("모든 섹터",!sc,()=>sc=""),...ord.map(n=>fb(`${n} ${cnt[n]}`,sc===n,()=>sc=n))]:[]));
 if(sc)it=it.filter(x=>x.sector===sc);it=it.slice().sort((a,b)=>ord.indexOf(a.sector)-ord.indexOf(b.sector));let before="";$("more").hidden=it.length<=lim;$("more").textContent=`더 보기 (${it.length-lim}개 남음)`;
 $("what").textContent=q?`검색 결과 ${it.length}개 (분류 탭에 있고 위 필터에 맞는 종목만 나옵니다)`:S.find(s=>s[0]===cur)[2];
-$("list").replaceChildren(...(it.length?it.slice(0,lim).flatMap(x=>{const top=[];if(x.sector!==before){before=x.sector;const e=el("h3","sec",x.sector);e.append(el("small","",cnt[x.sector]+"개"));top.push(e)}const c=el("article"),t=el("div","top"),l=el("div"),h=el("h2"),a=el("a","",x.name);a.href="https://finance.naver.com/item/main.naver?code="+x.code;a.target="_blank";a.rel="noopener";h.append(a);l.append(h,el("span","code",x.code+" · "+x.market+(q?" · "+S.find(s=>s[0]===x.stage)[1]:"")));if(x.warn)l.append(el("span","bad",x.warn));
+$("list").replaceChildren(...(it.length?it.slice(0,lim).flatMap(x=>{const top=[];if(x.sector!==before){before=x.sector;const e=el("h3","sec",x.sector);e.append(el("small","",cnt[x.sector]+"개"));top.push(e)}const c=el("article"),t=el("div","top"),l=el("div"),h=el("h2"),a=el("a","",x.name);a.href="https://finance.naver.com/item/main.naver?code="+x.code;a.target="_blank";a.rel="noopener";h.append(a);l.append(h,el("span","code",x.code+" · "+x.market+(q?" · "+S.find(s=>s[0]===x.stage)[1]:"")));if(x.trend){const t=x.turn||x.trend;l.append(el("span","tb "+TC(t)+(x.turn?" turn":""),x.turn||(x.trend==="변동"?"변동":x.trend+" 추세")))}if(x.warn)l.append(el("span","bad",x.warn));
 const p=el("div","price",won(x.price));p.append(el("div",x.change>0?"u":x.change<0?"d":"",pct(x.change)));t.append(l,p);const g=el("div");g.innerHTML=chart(x);const dl=el("dl");
 const f=x.stage==="ma20"?[[`${D.rule.ma20}일선`,won(x.line)],["현재가 위치",pct(x.above)],["돌파일",`${x.crossDay} (${x.since?x.since+"일 전":"오늘"})`],["돌파일 종가",`선보다 ${pct(x.crossAbove)}`],["거래량(20일 평균)",x.vol.toFixed(1)+"배"],["거래대금",eok(x.money)]]:x.ma?[[`${D.rule.ma}일선`,won(x.line)],["현재가 위치",pct(x.above)],[`지난 ${D.rule.quiet}일`,x.pastHigh<0?"닿은 적 없음":`최고 ${pct(x.pastHigh)}`],["거래량(20일 평균)",x.vol.toFixed(1)+"배"],["거래대금",eok(x.money)]]:x.top?[["위쪽 1/3 지점",won(x.line)],["전일 종가",won(x.top)],["전일 상승률",pct(x.prevRise)],["현재가 위치",x.price>=x.top?"전일 종가 위":"1/3 구간 안"],["아래꼬리",x.lowOk?"1/3 위 유지":"1/3 아래 다녀옴"],["거래량(20일 평균)",x.vol.toFixed(1)+"배"],["거래대금",eok(x.money)]]:[["기준선",won(x.line)],[`+${D.rule.above}% 선`,won(x.line*(1+D.rule.above/100))],["기준선 대비",pct(x.above)],["기준봉",`${x.refDay} (${x.wait}일 전)`],["거래량(20일 평균)",x.vol.toFixed(1)+"배"],["거래대금",eok(x.money)]];if(x.stage!=="near"&&!x.ma&&!x.top)f.push([`+${D.rule.take}% 가격`,won(x.price*(1+D.rule.take/100))],[`-${D.rule.stop}% 가격`,won(x.price*(1-D.rule.stop/100))]);
-f.forEach(([k,v])=>{const d=el("div");d.append(el("dt","",k),el("dd","",v));dl.append(d)});c.append(t);const bz=[x.industry,x.product].filter(Boolean).join(" · ");if(bz)c.append(el("p","biz",bz));c.append(g,dl);return[...top,c]}):[el("p","none",q?"찾는 종목이 없습니다.":"이 조건에 맞는 종목이 없습니다. 다른 단계나 필터를 눌러 보세요.")]))}
+if(x.trend)f.push([`추세 ${D.rule.trendDays}일`,x.trend+(x.trendBefore?` (전 ${x.trendBefore})`:"")]);f.forEach(([k,v])=>{const d=el("div");d.append(el("dt","",k),el("dd","",v));dl.append(d)});c.append(t);const bz=[x.industry,x.product].filter(Boolean).join(" · ");if(bz)c.append(el("p","biz",bz));c.append(g,dl);return[...top,c]}):[el("p","none",q?"찾는 종목이 없습니다.":"이 조건에 맞는 종목이 없습니다. 다른 단계나 필터를 눌러 보세요.")]))}
 $("q").oninput=()=>{lim=40;draw()};$("more").onclick=()=>{lim+=40;draw()};draw();
 </script></body></html>
 '''
@@ -438,7 +500,7 @@ in_session = last_day == now.normalize() and now.hour < 16
 payload = {
     "day": f"{last_day:%Y-%m-%d} ({now:%m/%d %H:%M} 갱신)", "total": len(data), "items": items,
     "note": f"{now:%H:%M}에 본 장중 가격입니다. 종가가 정해지면 단계가 바뀔 수 있고, 거래량도 아직 하루치가 아닙니다." if in_session else "",
-    "rule": {"rise": REF_RISE, "lookback": LOOKBACK, "above": MAX_ABOVE, "near": NEAR, "ma": LONG_MA, "quiet": QUIET_DAYS, "cross": MAX_CROSS, "secret": SECRET_RISE, "ma20": MA20, "ma20recent": MA20_RECENT, "ma20quiet": MA20_QUIET, "ma20keep": MA20_KEEP, "take": TAKE_PROFIT, "stop": STOP_LOSS},
+    "rule": {"rise": REF_RISE, "lookback": LOOKBACK, "above": MAX_ABOVE, "near": NEAR, "ma": LONG_MA, "quiet": QUIET_DAYS, "cross": MAX_CROSS, "secret": SECRET_RISE, "ma20": MA20, "ma20recent": MA20_RECENT, "ma20quiet": MA20_QUIET, "ma20keep": MA20_KEEP, "take": TAKE_PROFIT, "stop": STOP_LOSS, "trendDays": TREND_DAYS},
 }
 page = PAGE.replace("__DATA__", json.dumps(payload, ensure_ascii=False).replace("<", "\\u003c"))
 os.makedirs("public", exist_ok=True)
