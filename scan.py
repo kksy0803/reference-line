@@ -271,215 +271,6 @@ if not in_session:                                # 장이 끝난 뒤에만 저�
     saved.to_csv(f"history/{last_day:%Y-%m-%d}.csv", index=False, encoding="utf-8-sig")
     print(f"오늘 목록 저장: history/{last_day:%Y-%m-%d}.csv ({len(saved)}건)")
 
-# ===== 결과 추적 화면: 저장한 날짜별 목록이 그 뒤 5거래일 동안 어떻게 움직였는지 =====
-# 계산 규칙은 track.py와 같습니다: 목록에 나온 날 종가에 샀다고 보고, 그 뒤 거래일의 종가로 수익률을 잽니다.
-TRACK_DAYS = 5                # 며칠 뒤까지 볼 것인가
-TRACK_TAKE = 7.0              # +7%: 종가가 이만큼 오르면 '익절 먼저'
-TRACK_STOP = 3.0              # -3%: 종가가 이만큼 내리면 '손절 먼저'
-TRACK_LISTS = 60              # 결과 화면에 보여 줄 최근 목록 개수 (거래일 약 3개월)
-import glob
-
-def done_bars(df):
-    """장중이면 아직 정해지지 않은 오늘 봉은 빼고, 종가가 확정된 날까지만 씁니다."""
-    return df[df.index < now.normalize()] if in_session else df
-
-closed_days = sorted({d for df in data.values() for d in done_bars(df).index[-400:]})
-
-def week_track(day, df):
-    if df is None:
-        return None
-    df = done_bars(df)
-    if day not in df.index:
-        return None
-    i = df.index.get_loc(day)
-    n = min(len(df) - 1 - i, TRACK_DAYS)              # 지금까지 지난 거래일 수
-    c, o, h, l = (df[k].to_numpy(dtype=float) for k in ("Close", "Open", "High", "Low"))
-    entry = c[i]
-    pc = lambda v: round((v / entry - 1) * 100, 2)
-    days = [pc(c[i + k]) for k in range(1, n + 1)]
-    rule, rule_day = 0, 0
-    for k, r in enumerate(days, 1):
-        if r >= TRACK_TAKE:
-            rule, rule_day = 1, k
-            break
-        if r <= -TRACK_STOP:
-            rule, rule_day = -1, k
-            break
-    return {"open": pc(o[i + 1]) if n >= 1 else None, "days": days,
-            "hi": pc(h[i + 1:i + n + 1].max()) if n >= 1 else None,
-            "lo": pc(l[i + 1:i + n + 1].min()) if n >= 1 else None,
-            "rule": rule, "ruleDay": rule_day}
-
-track_lists = []
-for path in sorted(glob.glob("history/*.csv"))[-TRACK_LISTS:]:
-    name = os.path.basename(path)[:-4]
-    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", name):
-        continue
-    day = pd.Timestamp(name)
-    try:
-        t = pd.read_csv(path, dtype={"code": str}).fillna({"market": "", "sector": "", "name": ""})
-    except Exception as e:
-        print(f"목록을 읽지 못했습니다: {path} ({type(e).__name__})")
-        continue
-    passed = min(sum(d > day for d in closed_days), TRACK_DAYS)
-    rows = []
-    for r in t.to_dict("records"):
-        res = week_track(day, data.get(str(r["code"]).zfill(6)))
-        rows.append({"stage": r["stage"], "code": str(r["code"]).zfill(6), "name": r["name"], "market": r.get("market", ""),
-                     "sector": r.get("sector", ""), "price": float(r["price"]), **(res or {"missing": True})})
-    track_lists.append({"day": name, "passed": passed, "rows": rows})
-print(f"결과 추적 화면: 목록 {len(track_lists)}개 (완료 {sum(x['passed'] >= TRACK_DAYS for x in track_lists)}개)")
-
-RESULTS_PAGE = r'''<!DOCTYPE html>
-<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="robots" content="noindex"><title>결과 추적 · 기준선 스캐너</title>
-<style>
-:root{--bg:#f4f6f8;--card:#fff;--ink:#17202a;--sub:#5b6876;--rule:#d9dfe5;--up:#d0312d;--down:#1f62c4;--pick:#17202a;--pickink:#fff;--warn:#fff3cd;--warnink:#5c4400}
-@media(prefers-color-scheme:dark){:root{--bg:#12171d;--card:#1b222a;--ink:#e8edf2;--sub:#9aa7b4;--rule:#313b46;--up:#ff6b64;--down:#6aa5ff;--pick:#e8edf2;--pickink:#12171d;--warn:#3d3210;--warnink:#ffe08a}}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 -apple-system,"Apple SD Gothic Neo","Malgun Gothic","Noto Sans KR",sans-serif;font-variant-numeric:tabular-nums;word-break:keep-all}
-main{max-width:1160px;margin:auto;padding:20px 16px 48px}h1{font-size:24px;margin:0}h2{font-size:19px;margin:26px 0 6px}a{color:inherit;text-underline-offset:3px}
-.sub{color:var(--sub);margin:2px 0 12px}.tabs{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0}
-button,select{font:inherit;min-height:44px;padding:6px 14px;border-radius:8px;border:1px solid var(--rule);background:var(--card);color:var(--ink);cursor:pointer}
-button[aria-pressed=true]{background:var(--pick);color:var(--pickink);border-color:var(--pick);font-weight:700}
-button:focus-visible,select:focus-visible,a:focus-visible{outline:3px solid var(--down);outline-offset:2px}
-.box{background:var(--card);border:1px solid var(--rule);border-radius:10px;overflow-x:auto}
-table{border-collapse:collapse;width:100%;min-width:640px}th,td{padding:8px 10px;border-bottom:1px solid var(--rule);text-align:right;white-space:nowrap}
-th{font-size:13px;color:var(--sub);font-weight:600;position:sticky;top:0;background:var(--card)}th:first-child,td:first-child,td.l,th.l{text-align:left}
-tbody tr:last-child td{border-bottom:0}.u{color:var(--up)}.d{color:var(--down)}.m{color:var(--sub)}
-.tag{display:inline-block;padding:1px 8px;border-radius:999px;font-size:13px;font-weight:700;border:1px solid var(--rule)}.tag.ing{background:var(--warn);color:var(--warnink);border-color:transparent}
-.note{color:var(--sub);font-size:13px;margin:8px 0 0}footer{color:var(--sub);font-size:13px;margin-top:26px;border-top:1px solid var(--rule);padding-top:12px}
-td small{color:var(--sub);font-size:12px;margin-left:4px}
-:root{--s1:#257de0;--s2:#f47230;--s3:#00b894;--s4:#f2a600;--s5:#ee7fac;--s6:#008a17;--take:#ec4647;--stop:#257de0;--none:#c3cad1;--grid:#e8ecf0;--zero:#8a96a3}
-@media(prefers-color-scheme:dark){:root{--s1:#338ced;--s2:#e76624;--s3:#00a888;--s4:#d28e05;--s5:#e24d8b;--s6:#0aac23;--take:#eb6263;--stop:#338ced;--none:#4a5561;--grid:#2a333d;--zero:#6c7884}}
-.chart{background:var(--card);border:1px solid var(--rule);border-radius:10px;padding:12px 12px 6px;margin:0 0 12px;position:relative}
-.chart h3{font-size:15px;margin:0 0 2px}.chart .cap{color:var(--sub);font-size:13px;margin:0 0 6px}
-.legend{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:13px;color:var(--sub);margin:4px 0 6px}.legend span{display:inline-flex;align-items:center;gap:6px}
-.legend i{display:inline-block;width:14px;height:3px;border-radius:2px}.legend i.sq{height:10px;width:10px;border-radius:2px}
-.chart svg{display:block;width:100%;height:auto;overflow:visible}.chart svg text{font-size:12px;fill:var(--sub)}.chart svg text.lab{fill:var(--ink);font-weight:600}
-.tip{position:absolute;pointer-events:none;background:var(--card);border:1px solid var(--rule);border-radius:8px;padding:8px 10px;font-size:13px;box-shadow:0 4px 14px rgba(0,0,0,.15);display:none;z-index:2;min-width:150px}
-.tip b{display:block;margin-bottom:4px}.tip div{display:flex;justify-content:space-between;gap:12px;align-items:center}.tip i{display:inline-block;width:10px;height:3px;border-radius:2px;margin-right:6px;vertical-align:middle}
-.empty{color:var(--sub);font-size:14px;padding:18px 4px}
-details.tv{margin:0 0 12px}details.tv summary{cursor:pointer;color:var(--sub);font-size:14px;min-height:44px;display:flex;align-items:center;gap:6px;list-style:none}
-details.tv summary::before{content:"▸";font-size:12px}details.tv[open] summary::before{content:"▾"}details.tv summary:focus-visible{outline:3px solid var(--down);outline-offset:2px;border-radius:6px}
-.pickhead{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;font-size:14px;margin:4px 0 0}.pickhead button{min-height:36px;padding:4px 12px;margin-left:auto}
-</style></head><body><main>
-<h1>결과 추적</h1><p class="sub"><a href="./">← 스캐너 화면으로</a> · <span id="sub"></span></p>
-<div class="tabs" id="mk" aria-label="시장"></div>
-<h2>분류별 성적</h2><p class="sub" id="sumwhat"></p><div class="chart" id="pathAll"></div><div class="chart" id="ruleAll"></div><details class="tv"><summary>분류별 성적을 표로 보기</summary><div class="box"><table id="sum"></table></div></details>
-<h2>날짜별 목록</h2><div class="tabs"><select id="day" aria-label="목록 날짜 고르기"></select></div><p class="sub" id="daywhat"></p>
-<div class="chart" id="pathDay"></div><details class="tv"><summary>이 목록의 분류별 성적을 표로 보기</summary><div class="box"><table id="daysum"></table></div></details><div class="tabs" id="st" aria-label="분류"></div><div class="chart" id="dots"></div><div class="chart" id="pick" hidden></div><details class="tv"><summary>종목별 결과를 표로 보기</summary><div class="box"><table id="rows"></table></div></details>
-<footer>목록에 나온 날 종가에 샀다고 보고 계산한 지난 움직임입니다. 수수료와 세금(매도 0.2%)은 빠져 있고, 앞으로의 수익을 뜻하지 않습니다.</footer>
-</main><script>
-const R=__DATA__,N=R.days,$=id=>document.getElementById(id);
-const NAMES={buy:"첫 돌파 2% 이내",over:"첫 돌파 2% 초과",near:"돌파 직전",long:"세력선",secret:"시크릿",ma20:"20일선 돌파"};const ORDER=Object.keys(NAMES);
-let mk="전체",day=(R.lists.slice().reverse().find(l=>l.passed>0)||R.lists[R.lists.length-1]||{}).day,st="전체";
-const ok=x=>mk==="전체"||x.market===mk,pct=v=>{if(v==null)return"-";const r=Math.round(v*10)/10;return(r>0?"+":"")+(r===0?"0.0":r.toFixed(1))+"%"},cls=v=>v==null?"m":v>0?"u":v<0?"d":"";
-const avg=a=>a.length?a.reduce((s,v)=>s+v,0)/a.length:null;
-function el(t,c,x){const e=document.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=x;return e}
-function cell(v,c){const td=el("td",c===undefined?cls(v):c,typeof v==="number"||v==null?pct(v):v);return td}
-function stats(rows){const f=rows.filter(x=>!x.missing&&x.days.length>=N),last=f.map(x=>x.days[N-1]);
-return{n:f.length,mean:avg(last),win:f.length?f.filter(x=>x.days[N-1]>0).length/f.length*100:null,hi:avg(f.map(x=>x.hi)),lo:avg(f.map(x=>x.lo)),take:f.filter(x=>x.rule===1).length,stop:f.filter(x=>x.rule===-1).length}}
-function head(t,cols){const tr=el("tr");cols.forEach((c,i)=>tr.append(el("th",i===0?"l":"",c)));const th=el("thead");th.append(tr);t.replaceChildren(th);const b=el("tbody");t.append(b);return b}
-function statRow(b,label,s){const tr=el("tr");tr.append(el("td","l",label),el("td","",String(s.n)),cell(s.mean),el("td","",s.win==null?"-":s.win.toFixed(0)+"%"),cell(s.hi),cell(s.lo),
-el("td","",s.n?`${s.take} (${(s.take/s.n*100).toFixed(0)}%)`:"-"),el("td","",s.n?`${s.stop} (${(s.stop/s.n*100).toFixed(0)}%)`:"-"));b.append(tr)}
-const statCols=["분류","건수",`${N}일 뒤 평균`,`${N}일 뒤 오른 비율`,"주간 최고 평균","주간 최저 평균",`+${R.take}% 먼저`,`-${R.stop}% 먼저`];
-const SHORT={buy:"돌파↓2%",over:"돌파↑2%",near:"직전",long:"세력선",secret:"시크릿",ma20:"20일선"};
-const COLOR={buy:"var(--s1)",over:"var(--s2)",near:"var(--s3)",long:"var(--s4)",secret:"var(--s5)",ma20:"var(--s6)"};
-const SVG="http://www.w3.org/2000/svg";function sv(t,a,txt){const e=document.createElementNS(SVG,t);for(const k in a)e.setAttribute(k,a[k]);if(txt!=null)e.textContent=txt;return e}
-function niceTicks(lo,hi){const span=hi-lo||1,raw=span/4,mag=Math.pow(10,Math.floor(Math.log10(raw))),step=[1,2,2.5,5,10].map(x=>x*mag).find(x=>span/x<=5);const a=Math.floor(lo/step)*step,b=Math.ceil(hi/step)*step,t=[];for(let v=a;v<=b+step/2;v+=step)t.push(Math.round(v*100)/100);return t}
-function pathSeries(rows,k){return ORDER.map(s=>{const g=rows.filter(x=>x.stage===s&&!x.missing&&x.days.length>=k);if(!g.length||!k)return null;
-const pts=[0];for(let i=0;i<k;i++)pts.push(avg(g.map(x=>x.days[i])));return{key:s,name:NAMES[s],color:COLOR[s],pts,n:g.length}}).filter(Boolean)}
-function lineChart(box,title,cap,series,N,opt={}){box.replaceChildren(el("h3","",title),el("p","cap",cap));
-if(!series.length){box.append(el("div","empty","아직 그릴 결과가 없습니다."));return}
-if(opt.legend!==false){const lg=el("div","legend");series.forEach(s=>{const sp=el("span"),i=el("i");i.style.background=s.color;sp.append(i,document.createTextNode(`${s.name} (${s.n}건)`));lg.append(sp)});box.append(lg)}
-const W=Math.max(320,box.clientWidth-24),narrow=W<560,H=narrow?240:280,m={l:44,r:narrow?100:150,t:10,b:28},iw=W-m.l-m.r,ih=H-m.t-m.b;
-const refs=opt.refs||[],all=series.flatMap(s=>s.pts).concat(refs),ticks=niceTicks(Math.min(0,...all),Math.max(0,...all)),y0=ticks[0],y1=ticks[ticks.length-1];
-const X=i=>m.l+iw*i/N,Y=v=>m.t+ih*(1-(v-y0)/(y1-y0||1));
-const svg=sv("svg",{viewBox:`0 0 ${W} ${H}`,role:"img","aria-label":title});
-ticks.forEach(t=>{svg.append(sv("line",{x1:m.l,x2:m.l+iw,y1:Y(t),y2:Y(t),stroke:t===0?"var(--zero)":"var(--grid)","stroke-width":t===0?1.5:1,"stroke-dasharray":t===0?"4 3":""}));svg.append(sv("text",{x:m.l-6,y:Y(t)+4,"text-anchor":"end"},(t>0?"+":"")+t+"%"))});
-for(let i=0;i<=N;i++)svg.append(sv("text",{x:X(i),y:H-8,"text-anchor":"middle"},i?i+"일":"산 날"));
-refs.forEach(v=>{svg.append(sv("line",{x1:m.l,x2:m.l+iw,y1:Y(v),y2:Y(v),stroke:v>0?"var(--take)":"var(--stop)","stroke-width":1,"stroke-dasharray":"2 4"}));svg.append(sv("text",{x:m.l+4,y:Y(v)-4},(v>0?"익절선 +":"손절선 ")+v+"%"))});
-series.forEach(s=>{svg.append(sv("polyline",{points:s.pts.map((v,i)=>X(i)+","+Y(v)).join(" "),fill:"none",stroke:s.color,"stroke-width":2,"stroke-linejoin":"round","stroke-linecap":"round"}));
-s.pts.forEach((v,i)=>{if(i)svg.append(sv("circle",{cx:X(i),cy:Y(v),r:3.5,fill:s.color,stroke:"var(--card)","stroke-width":2}))})});
-const ends=series.map(s=>({s,y:Y(s.pts[s.pts.length-1]),x:X(s.pts.length-1)})).sort((a,b)=>a.y-b.y);for(let i=1;i<ends.length;i++)if(ends[i].y-ends[i-1].y<15)ends[i].y=ends[i-1].y+15;
-const over=ends.length?ends[ends.length-1].y-(m.t+ih+4):0;if(over>0)ends.forEach(e=>e.y-=over);
-ends.forEach(e=>{const v=e.s.pts[e.s.pts.length-1];svg.append(sv("text",{x:e.x+8,y:e.y+4,class:"lab"},(opt.legend===false?"":(narrow?SHORT[e.s.key]:e.s.name)+" ")+pct(v)))});
-const cross=sv("line",{y1:m.t,y2:m.t+ih,stroke:"var(--zero)","stroke-width":1,visibility:"hidden"});svg.append(cross);
-const hit=sv("rect",{x:m.l,y:m.t,width:iw,height:ih,fill:"transparent"});svg.append(hit);box.append(svg);const tip=el("div","tip");box.append(tip);
-const show=ev=>{const r=svg.getBoundingClientRect(),px=(ev.clientX-r.left)*W/r.width,i=Math.max(0,Math.min(N,Math.round((px-m.l)/iw*N)));
-const rows=series.filter(s=>s.pts.length>i).map(s=>({s,v:s.pts[i]})).sort((a,b)=>b.v-a.v);if(!rows.length)return;cross.setAttribute("x1",X(i));cross.setAttribute("x2",X(i));cross.setAttribute("visibility","visible");
-tip.replaceChildren(el("b","",i?`${i}일째 종가 기준 평균`:"산 날 (0%)"),...rows.map(o=>{const d=el("div"),l=el("span"),c=el("i");c.style.background=o.s.color;l.append(c,document.createTextNode(o.s.name));d.append(l,el("span",cls(o.v),pct(o.v)));return d}));
-tip.style.display="block";const bx=box.getBoundingClientRect(),tx=ev.clientX-bx.left;tip.style.left=Math.max(4,Math.min(tx+14,bx.width-tip.offsetWidth-8))+"px";tip.style.top=(ev.clientY-bx.top+14)+"px"};
-const hide=()=>{tip.style.display="none";cross.setAttribute("visibility","hidden")};hit.addEventListener("pointermove",show);hit.addEventListener("pointerdown",show);hit.addEventListener("pointerleave",hide)}
-function ruleChart(box,rows){box.replaceChildren(el("h3","",`+${R.take}%와 -${R.stop}% 중 먼저 닿은 쪽`),el("p","cap",`종가 기준, ${N}거래일 안에 먼저 닿은 쪽의 비율입니다. 막대에 마우스를 올리거나 누르면 건수가 나옵니다.`));
-const groups=ORDER.map(s=>{const g=rows.filter(x=>x.stage===s&&!x.missing&&x.days.length>=N);return g.length?{s,n:g.length,take:g.filter(x=>x.rule===1).length,stop:g.filter(x=>x.rule===-1).length}:null}).filter(Boolean);
-if(!groups.length){box.append(el("div","empty","아직 그릴 결과가 없습니다."));return}
-const lg=el("div","legend");[["var(--take)",`+${R.take}% 먼저 (익절)`],["var(--none)","둘 다 안 닿음"],["var(--stop)",`-${R.stop}% 먼저 (손절)`]].forEach(([c,t])=>{const sp=el("span"),i=el("i","sq");i.style.background=c;sp.append(i,document.createTextNode(t));lg.append(sp)});box.append(lg);
-const W=Math.max(320,box.clientWidth-24),narrow=W<560,lw=narrow?84:120,bh=22,gap=12,H=groups.length*(bh+gap)+4,iw=W-lw-8;
-const svg=sv("svg",{viewBox:`0 0 ${W} ${H}`,role:"img","aria-label":"분류별 익절·손절 먼저 비율"});const tip=el("div","tip");
-groups.forEach((g,k)=>{const y=k*(bh+gap)+2,none=g.n-g.take-g.stop,parts=[["take",g.take,"var(--take)",`+${R.take}% 먼저`],["none",none,"var(--none)","둘 다 안 닿음"],["stop",g.stop,"var(--stop)",`-${R.stop}% 먼저`]];
-svg.append(sv("text",{x:0,y:y+bh/2+4,class:"lab"},narrow?SHORT[g.s]:NAMES[g.s]));let x=lw;
-parts.forEach(([key,c,col,label])=>{if(!c)return;const w=iw*c/g.n;const r=sv("rect",{x:x,y:y,width:Math.max(0,w-2),height:bh,rx:3,fill:col});
-const on=ev=>{tip.replaceChildren(el("b","",NAMES[g.s]),el("div","",`${label}: ${c}건 / ${g.n}건 (${(c/g.n*100).toFixed(0)}%)`));tip.style.display="block";const bx=box.getBoundingClientRect();tip.style.left=Math.max(4,Math.min(ev.clientX-bx.left+12,bx.width-tip.offsetWidth-8))+"px";tip.style.top=(ev.clientY-bx.top+12)+"px"};
-r.addEventListener("pointermove",on);r.addEventListener("pointerdown",on);r.addEventListener("pointerleave",()=>tip.style.display="none");svg.append(r);
-if(w>34)svg.append(sv("text",{x:x+w/2-1,y:y+bh/2+4,"text-anchor":"middle",style:`fill:${key==="none"?"var(--ink)":"#fff"};font-weight:600;pointer-events:none`},(c/g.n*100).toFixed(0)+"%"));x+=w});
-});box.append(svg,tip)}
-let pick=null;
-function hashY(code){let h=0;for(const ch of code)h=(h*31+ch.charCodeAt(0))%997;return h/997}
-function dotChart(box,rows,k){const title=k>=N?`종목별 ${N}일 뒤 수익률`:k?`종목별 ${k}일째까지 수익률 (진행 중)`:"종목별 수익률";
-box.replaceChildren(el("h3","",title),el("p","cap","점 하나가 종목 하나입니다. 오른쪽일수록 많이 올랐습니다. 점을 누르면 그 종목의 날짜별 경로가 아래에 나옵니다."));
-const f=rows.filter(x=>!x.missing&&k>0&&x.days.length>=k);if(!f.length){box.append(el("div","empty",k?"그릴 종목이 없습니다.":"아직 다음 거래일이 지나지 않아 그릴 결과가 없습니다."));return}
-const lg=el("div","legend");[["var(--take)",`+${R.take}% 먼저 닿음`],["var(--none)",k>=N?"둘 다 안 닿음":"아직 안 닿음"],["var(--stop)",`-${R.stop}% 먼저 닿음`]].forEach(([c,t])=>{const sp=el("span"),i=el("i","sq");i.style.background=c;i.style.borderRadius="50%";sp.append(i,document.createTextNode(t));lg.append(sp)});box.append(lg);
-const groups=ORDER.map(s=>({s,g:f.filter(x=>x.stage===s)})).filter(o=>o.g.length);
-const W=Math.max(320,box.clientWidth-24),narrow=W<560,lw=narrow?76:130,rh=44,H=groups.length*rh+30,iw=W-lw-12;
-const vals=f.map(x=>x.days[k-1]).sort((a,b)=>a-b),q=p=>vals[Math.min(vals.length-1,Math.max(0,Math.round(p*(vals.length-1))))];
-let lo=Math.min(-R.stop-1,q(.02)),hi=Math.max(R.take+1,q(.98));const ticks=niceTicks(lo,hi);lo=ticks[0];hi=ticks[ticks.length-1];
-const X=v=>lw+iw*(Math.max(lo,Math.min(hi,v))-lo)/(hi-lo);const svg=sv("svg",{viewBox:`0 0 ${W} ${H}`,role:"img","aria-label":title});const tip=el("div","tip");
-ticks.forEach(t=>{svg.append(sv("line",{x1:X(t),x2:X(t),y1:0,y2:H-24,stroke:t===0?"var(--zero)":"var(--grid)","stroke-width":t===0?1.5:1,"stroke-dasharray":t===0?"4 3":""}));svg.append(sv("text",{x:X(t),y:H-8,"text-anchor":"middle"},(t>0?"+":"")+t+"%"))});
-[[R.take,"var(--take)"],[-R.stop,"var(--stop)"]].forEach(([v,c])=>svg.append(sv("line",{x1:X(v),x2:X(v),y1:0,y2:H-24,stroke:c,"stroke-width":1,"stroke-dasharray":"2 4"})));
-groups.forEach(({s,g},r)=>{const y0=r*rh;if(r)svg.append(sv("line",{x1:0,x2:W,y1:y0,y2:y0,stroke:"var(--grid)"}));
-svg.append(sv("text",{x:0,y:y0+rh/2+4,class:"lab"},(narrow?SHORT[s]:NAMES[s])+" "+g.length));
-g.forEach(x=>{const v=x.days[k-1],clip=v<lo||v>hi,col=x.rule===1?"var(--take)":x.rule===-1?"var(--stop)":"var(--none)",sel=pick&&pick.code===x.code&&pick.stage===x.stage;
-const c=sv("circle",{cx:X(v),cy:y0+9+hashY(x.code)*(rh-18),r:sel?7:5,fill:clip?"var(--card)":col,stroke:sel?"var(--ink)":clip?col:"var(--card)","stroke-width":sel?2.5:clip?2:1.5,style:"cursor:pointer"});
-const on=ev=>{tip.replaceChildren(el("b","",x.name),el("div","",NAMES[x.stage]),el("div","",`${k}일째 ${pct(v)} · 최고 ${pct(x.hi)} · 최저 ${pct(x.lo)}`));tip.style.display="block";const bx=box.getBoundingClientRect();tip.style.left=Math.max(4,Math.min(ev.clientX-bx.left+12,bx.width-tip.offsetWidth-8))+"px";tip.style.top=(ev.clientY-bx.top+12)+"px"};
-c.addEventListener("pointermove",on);c.addEventListener("pointerleave",()=>tip.style.display="none");
-c.addEventListener("click",()=>{pick={code:x.code,stage:x.stage};draw();const pb=$("pick");if(pb.scrollIntoView)pb.scrollIntoView({behavior:"smooth",block:"nearest"})});svg.append(c)})});
-box.append(svg,tip);const out=f.filter(x=>x.days[k-1]<lo||x.days[k-1]>hi).length;if(out)box.append(el("p","cap",`속이 빈 점 ${out}개는 범위 밖이라 양 끝에 모아 그렸습니다. 눌러서 실제 값을 보세요.`))}
-function pickChart(rows,k){const box=$("pick"),x=pick&&rows.find(r=>r.code===pick.code&&r.stage===pick.stage&&!r.missing);if(!x){box.hidden=true;box.replaceChildren();return}box.hidden=false;
-const kk=Math.min(k,x.days.length);lineChart(box,`${x.name} · ${NAMES[x.stage]}`,`${Math.round(x.price).toLocaleString("ko-KR")}원(산 날 종가)을 0%로 둔 날짜별 종가 수익률입니다. 다음날 시가 ${pct(x.open)}, 주간 최고 ${pct(x.hi)}, 최저 ${pct(x.lo)}.`,
-[{key:x.stage,name:x.name,color:COLOR[x.stage],pts:[0,...x.days.slice(0,kk)],n:1}],N,{legend:false,refs:[R.take,-R.stop]});
-const h=el("div","pickhead"),a=el("a","",`네이버 증권에서 ${x.name} 보기 ↗`);a.href="https://finance.naver.com/item/main.naver?code="+x.code;a.target="_blank";a.rel="noopener";
-h.append(el("span",x.rule===1?"u":x.rule===-1?"d":"m",x.rule===1?`익절 (${x.ruleDay}일째)`:x.rule===-1?`손절 (${x.ruleDay}일째)`:x.days.length>=N?"둘 다 안 닿음":"진행 중"),a);const b=el("button","","닫기");b.onclick=()=>{pick=null;draw()};h.append(b);box.append(h)}
-function draw(){
-$("mk").replaceChildren(...["전체","코스닥","코스피"].map(m=>{const e=el("button","",m);e.setAttribute("aria-pressed",mk===m);e.onclick=()=>{mk=m;draw()};return e}));
-const done=R.lists.filter(l=>l.passed>=N),all=done.flatMap(l=>l.rows).filter(ok);
-$("sumwhat").textContent=done.length?`${N}거래일이 다 지난 목록 ${done.length}개(${done[0].day} ~ ${done[done.length-1].day})를 합친 성적입니다. 같은 종목이 여러 날 나오면 각각 셉니다.`:`아직 ${N}거래일이 다 지난 목록이 없습니다.`;
-let b=head($("sum"),statCols);ORDER.forEach(s=>{const g=all.filter(x=>x.stage===s);if(g.length)statRow(b,NAMES[s],stats(g))});if(all.length)statRow(b,"전체",stats(all));
-if(!b.children.length){const tr=el("tr"),td=el("td","l m","완료된 목록이 생기면 여기에 분류별 성적이 나옵니다.");td.colSpan=8;tr.append(td);b.append(tr)}
-lineChart($("pathAll"),"분류별 평균 수익률 경로",`산 날 종가를 0%로 두고, 그 뒤 ${N}거래일 동안 종가 기준 평균 수익률이 어떻게 움직였는지입니다. 완료된 목록만 합쳤습니다.`,pathSeries(all,N),N);
-ruleChart($("ruleAll"),all);
-$("day").replaceChildren(...R.lists.slice().reverse().map(l=>{const o=el("option","",`${l.day} · ${l.passed>=N?"완료":l.passed+"/"+N+"일 진행 중"} · ${l.rows.length}건`);o.value=l.day;o.selected=l.day===day;return o}));
-const L=R.lists.find(l=>l.day===day);if(!L){$("daywhat").textContent="저장된 목록이 없습니다.";$("daysum").replaceChildren();$("rows").replaceChildren();$("st").replaceChildren();$("pathDay").replaceChildren();$("dots").replaceChildren();$("pick").hidden=true;return}
-const rows=L.rows.filter(ok);$("daywhat").replaceChildren();const tag=el("span",L.passed>=N?"tag":"tag ing",L.passed>=N?"완료":`${L.passed}/${N}일 진행 중`);
-$("daywhat").append(tag,document.createTextNode(L.passed>=N?` ${L.day} 종가에 산 뒤 ${N}거래일이 모두 지났습니다.`:L.passed?` 지금까지 ${L.passed}거래일 지났습니다. 아래 성적은 지난 날까지만의 중간 결과입니다.`:" 아직 다음 거래일이 지나지 않았습니다."));
-b=head($("daysum"),["분류","건수",`지금까지 평균 (${Math.min(L.passed,N)||0}일째)`,"오른 비율","주간 최고 평균","주간 최저 평균",`+${R.take}% 먼저`,`-${R.stop}% 먼저`]);
-const k=Math.min(L.passed,N);const part=g=>{const f=g.filter(x=>!x.missing&&x.days.length>=k&&k>0),v=f.map(x=>x.days[k-1]);return{n:f.length,mean:avg(v),win:f.length?v.filter(x=>x>0).length/f.length*100:null,hi:avg(f.map(x=>x.hi)),lo:avg(f.map(x=>x.lo)),take:f.filter(x=>x.rule===1).length,stop:f.filter(x=>x.rule===-1).length}};
-ORDER.forEach(s=>{const g=rows.filter(x=>x.stage===s);if(g.length)statRow(b,NAMES[s],part(g))});
-lineChart($("pathDay"),`${L.day} 목록의 수익률 경로`,L.passed>=N?"이 목록 하나만의 분류별 평균입니다.":`지금까지 지난 ${k}거래일까지만 그렸습니다. 나머지는 날이 지나면 채워집니다.`,pathSeries(rows,k),N);if(rows.length)statRow(b,"전체",part(rows));
-const here=ORDER.filter(s=>rows.some(x=>x.stage===s));if(st!=="전체"&&!here.includes(st))st="전체";
-$("st").replaceChildren(...["전체",...here].map(s=>{const e=el("button","",s==="전체"?`전체 ${rows.length}`:`${NAMES[s]} ${rows.filter(x=>x.stage===s).length}`);e.setAttribute("aria-pressed",st===s);e.onclick=()=>{st=s;draw()};return e}));
-b=head($("rows"),["종목","분류","산 가격","다음날 시가",...Array.from({length:N},(_,i)=>`${i+1}일`),"주간 최고","주간 최저",`+${R.take} / -${R.stop}`]);
-const last=x=>x.missing||!x.days.length?-999:x.days[x.days.length-1];
-const shown=rows.filter(x=>st==="전체"||x.stage===st);dotChart($("dots"),shown,k);pickChart(shown,k);
-shown.slice().sort((a,c)=>ORDER.indexOf(a.stage)-ORDER.indexOf(c.stage)||last(c)-last(a)).forEach(x=>{const tr=el("tr"),td=el("td","l"),a=el("a","",x.name);a.href="https://finance.naver.com/item/main.naver?code="+x.code;a.target="_blank";a.rel="noopener";td.append(a,el("small","",x.code));
-tr.append(td,el("td","l",NAMES[x.stage]||x.stage),el("td","",Math.round(x.price).toLocaleString("ko-KR")));
-if(x.missing){const m=el("td","l m","주가 없음 (거래정지·상장폐지 등)");m.colSpan=N+4;tr.append(cell(null),m)}else{tr.append(cell(x.open));for(let i=0;i<N;i++)tr.append(cell(x.days[i]));
-tr.append(cell(x.hi),cell(x.lo),el("td",x.rule===1?"u":x.rule===-1?"d":"m",x.rule===1?`익절 (${x.ruleDay}일째)`:x.rule===-1?`손절 (${x.ruleDay}일째)`:x.days.length>=N?"둘 다 안 닿음":"진행 중"))}b.append(tr)})}
-$("sub").textContent=R.updated;$("day").onchange=e=>{day=e.target.value;st="전체";pick=null;draw()};draw();
-let rw=0;addEventListener("resize",()=>{clearTimeout(rw);rw=setTimeout(draw,200)});
-</script></body></html>
-'''
-
 # ===== 화면 만들기 =====
 PAGE = r'''<!DOCTYPE html>
 <html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -569,7 +360,7 @@ import glob, shutil
 calendar = sorted({d for df in data.values() for d in df.index[-60:]})
 if not in_session:                                # 장 마감 뒤 확정된 화면만 보관
     os.makedirs("archive", exist_ok=True)
-    back = (f'<p class="sub"><a href="../">← 오늘 화면으로</a> · <a href="../results.html">결과 추적</a> · '
+    back = (f'<p class="sub"><a href="../">← 오늘 화면으로</a> · <a href="../track/">결과 추적</a> · '
             f'{last_day:%Y-%m-%d} 종가 기준으로 보관한 화면입니다.</p>')
     with open(f"archive/{last_day:%Y-%m-%d}.html", "w", encoding="utf-8") as fh:
         fh.write(page.replace("<!--NAV-->", back))
@@ -605,14 +396,11 @@ else:
 os.makedirs("public/archive", exist_ok=True)
 for path in glob.glob("archive/*.html"):
     shutil.copy(path, "public/archive/")
-nav = '<p class="sub"><a href="results.html">결과 추적 보기 →</a></p>' + nav
+nav = '<p class="sub"><a href="track/">결과 추적 보기 →</a></p>' + nav
+if os.path.isdir("track"):                                   # 결과 추적 사이트(track.py가 만듦)를 함께 올림
+    shutil.copytree("track", "public/track", dirs_exist_ok=True)
 with open("public/index.html", "w", encoding="utf-8") as f:
     f.write(page.replace("<!--NAV-->", nav))
-results = {"days": TRACK_DAYS, "take": TRACK_TAKE, "stop": TRACK_STOP, "lists": track_lists,
-           "updated": f"{now:%Y-%m-%d %H:%M} 갱신" + (" · 장중이라 오늘 봉은 빼고 어제 종가까지로 계산" if in_session else "")}
-with open("public/results.html", "w", encoding="utf-8") as f:
-    f.write(RESULTS_PAGE.replace("__DATA__", json.dumps(results, ensure_ascii=False, allow_nan=False).replace("<", "\\u003c")))
-print(f"public/results.html 저장 완료 (목록 {len(track_lists)}개)")
 print(f"public/index.html 저장 완료 (지난 화면 {len(days)}개)")
 
 
