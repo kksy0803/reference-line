@@ -22,7 +22,12 @@ WAIT_DAYS = 5                 # 기록한 날 뒤로 몇 거래일이 지나면 
 TAKE, STOP = 7.0, 3.0         # 종가 매매와 같은 +7% / -3%
 SITE = "track"                # 결과 추적 사이트 파일을 두는 폴더 (사이트 주소 /track/)
 KEEP_DAYS = 31                # 날짜 화면을 며칠 동안 남길 것인가 (한 달)
-BEFORE = 20                   # 종목 차트에 산 날 앞으로 몇 거래일을 보여 줄 것인가
+BEFORE = 40                   # 종목 차트에 산 날 앞으로 몇 거래일을 보여 줄 것인가 (앞 20일·최근 20일 추세가 다 보이게)
+# 추세: 스캐너(scan.py)와 같은 규칙. 목록에 나온 날까지의 일봉만으로 판단합니다.
+TREND_DAYS = 20      # 추세: 최근 며칠 안의 고점·저점으로 볼 것인가 (이전 추세는 그 앞 같은 길이)
+PIVOT = 2            # 추세: 앞뒤 며칠보다 높으면 고점, 낮으면 저점으로 볼 것인가
+FLAT = 0.5           # 추세: 두 고점(저점) 차이가 이 % 이내면 수평으로 보고 '변동'으로 판단
+
 NAMES = {"buy": "첫 돌파 2% 이내", "over": "첫 돌파 2% 초과", "near": "돌파 직전", "long": "세력선", "secret": "시크릿", "ma20": "20일선 돌파"}
 CHART_URL = "https://fchart.stock.naver.com/sise.nhn"
 _local = threading.local()
@@ -36,11 +41,11 @@ def session():
 
 
 def load(code):
-    """최근 일봉 90개 (한 달 전 목록의 산 날 앞 20거래일까지 그리기 위해)"""
+    """최근 일봉 120개 (한 달 전 목록도 산 날 앞 40거래일 추세를 볼 수 있게)"""
     for attempt in range(3):
         try:
             res = session().get(CHART_URL, timeout=15, params={
-                "symbol": code, "timeframe": "day", "count": 90, "requestType": 0})
+                "symbol": code, "timeframe": "day", "count": 120, "requestType": 0})
             res.raise_for_status()
             rows = [x.split("|") for x in re.findall(r'data="([^"]+)"', res.text)]
             rows = [r[:5] for r in rows if len(r) >= 6 and "null" not in r]
@@ -72,6 +77,8 @@ def week_result(day, row, df):
         res[f"{k}일"] = pc(c[i + k])
     res["최고"] = pc(h[i + 1:i + WAIT_DAYS + 1].max())
     res["최저"] = pc(l[i + 1:i + WAIT_DAYS + 1].min())
+    t, _ = trend_on(df, i)
+    res["추세흐름"] = t.get("flow", "")
     res["규칙"] = "둘 다 안 닿음"
     for k in range(1, WAIT_DAYS + 1):
         if pc(c[i + k]) >= TAKE:
@@ -97,6 +104,59 @@ def num(v):
     return None if v is None or pd.isna(v) else round(float(v), 2)
 
 
+# ===== 추세 판단 =====
+# 고점끼리 이은 선과 저점끼리 이은 선이 둘 다 오르면 상승, 둘 다 내리면 하락, 서로 다르면 변동
+def swing_points(h, l, start, end):
+    """start~end 안의 고점·저점 위치. 앞뒤 PIVOT일 중 가장 높은(낮은) 날. 마지막 며칠은 앞쪽만 비교."""
+    highs, lows = [], []
+    for i in range(max(start, PIVOT), end + 1):
+        left, right = slice(i - PIVOT, i), slice(i + 1, min(len(h), i + PIVOT + 1))
+        if h[i] > h[left].max() and (right.start >= right.stop or h[i] >= h[right].max()):
+            highs.append(i)
+        if l[i] < l[left].min() and (right.start >= right.stop or l[i] <= l[right].min()):
+            lows.append(i)
+    return highs, lows
+
+def two_points(found, values, start, end, pick):
+    """마지막 두 고점(저점). 하나 이하로만 나오면 구간 앞쪽 절반과 뒤쪽 절반의 가장 높은(낮은) 날."""
+    if len(found) >= 2:
+        return found[-2], found[-1]
+    mid = (start + end) // 2
+    a, b = values[start:mid + 1], values[mid + 1:end + 1]
+    return start + int(pick(a)), mid + 1 + int(pick(b))
+
+def direction(values, i, j):
+    change = (values[j] / values[i] - 1) * 100
+    return 1 if change > FLAT else -1 if change < -FLAT else 0
+
+def trend_at(h, l, end):
+    start = end - TREND_DAYS + 1
+    highs, lows = swing_points(h, l, start, end)
+    hi = two_points(highs, h, start, end, lambda v: v.argmax())
+    lo = two_points(lows, l, start, end, lambda v: v.argmin())
+    dh, dl = direction(h, *hi), direction(l, *lo)
+    label = "상승" if dh > 0 and dl > 0 else "하락" if dh < 0 and dl < 0 else "변동"
+    return label, (hi, dh), (lo, dl)
+
+# 앞 20일(21~40거래일 전) → 최근 20일 추세의 9가지 흐름
+FLOW = {("하락", "상승"): "상승 전환", ("상승", "상승"): "상승 지속", ("변동", "상승"): "변동 후 상승",
+        ("상승", "하락"): "하락 전환", ("하락", "하락"): "하락 지속", ("변동", "하락"): "변동 후 하락",
+        ("상승", "변동"): "상승 후 변동", ("하락", "변동"): "하락 후 변동", ("변동", "변동"): "변동 지속"}
+
+def trend_on(df, i):
+    """i번째 날(목록에 나온 날)까지만 보고 앞 20일 → 최근 20일 추세. 선 위치는 일봉 번호 그대로."""
+    h, l = df["High"].to_numpy()[:i + 1], df["Low"].to_numpy()[:i + 1]
+    if i < TREND_DAYS + PIVOT:
+        return {}, {}
+    now_label, hi, lo = trend_at(h, l, i)
+    lines, before = {"hi": (hi, h), "lo": (lo, l)}, ""
+    if i - TREND_DAYS >= TREND_DAYS + PIVOT:
+        before, bhi, blo = trend_at(h, l, i - TREND_DAYS)
+        lines.update({"bhi": (bhi, h), "blo": (blo, l)})
+    lines = {k: [[int(a), round(float(v[a]), 2)] for a in pts] + [d] for k, ((pts, d), v) in lines.items()}
+    return {"trend": now_label, "trendBefore": before, "flow": FLOW.get((before, now_label), now_label)}, lines
+
+
 def track_one(day, df):
     """결과 추적 사이트용: 지금까지 지난 날만큼의 결과와 차트용 일봉"""
     if df is None or day not in df.index:
@@ -116,11 +176,13 @@ def track_one(day, df):
             rule, rule_day = -1, k
             break
     s = max(0, i - BEFORE)
+    trend, tl = trend_on(df, i)
     won = lambda v: int(round(float(v)))
     bars = [[d.strftime("%m/%d"), won(o[j]), won(h[j]), won(l[j]), won(c[j])] for j, d in enumerate(df.index[s:i + n + 1], s)]
     return {"price": float(entry), "open": pc(o[i + 1]) if n else None, "days": days,
             "hi": pc(h[i + 1:i + n + 1].max()) if n else None, "lo": pc(l[i + 1:i + n + 1].min()) if n else None,
-            "rule": rule, "ruleDay": rule_day, "bars": bars, "at": i - s}
+            "rule": rule, "ruleDay": rule_day, "bars": bars, "at": i - s, **trend,
+            "tl": {k: [[a - s, v] for a, v in pts[:2]] + [pts[2]] for k, pts in tl.items()}}
 
 
 def page(title, body, data):
@@ -158,14 +220,14 @@ def build_site(lists, bars, calendar):
                         "take": sum(x["rule"] == 1 for x in g), "stop": sum(x["rule"] == -1 for x in g)}
         meta.append(info)
         if passed >= WAIT_DAYS:
-            done_rows += [{k: x.get(k) for k in ("stage", "market", "days", "rule", "hi", "lo", "missing")} for x in rows]
+            done_rows += [{k: x.get(k) for k in ("stage", "market", "days", "rule", "hi", "lo", "missing", "trend", "flow")} for x in rows]
         path = f"{SITE}/{day}.html"
         if passed >= WAIT_DAYS and os.path.exists(path):          # 완료된 목록은 결과가 더 바뀌지 않으므로 다시 쓰지 않음
             with open(path, encoding="utf-8") as fh:
                 if fh.readline().strip() == f"<!--v:{VERSION}-->":
                     continue
         stamp = updated if passed < WAIT_DAYS else f"{day} 목록 · {WAIT_DAYS}거래일 완료"
-        data = {"mode": "day", "day": day, "passed": passed, "days": WAIT_DAYS, "take": TAKE, "stop": STOP, "rows": rows, "updated": stamp}
+        data = {"mode": "day", "day": day, "passed": passed, "days": WAIT_DAYS, "take": TAKE, "stop": STOP, "trendDays": TREND_DAYS, "rows": rows, "updated": stamp}
         with open(path, "w", encoding="utf-8") as fh:
             fh.write(page(f"{day} 결과 · 결과 추적", body_day.replace("__DAY__", day), data))
     data = {"mode": "index", "days": WAIT_DAYS, "take": TAKE, "stop": STOP, "lists": meta, "rows": done_rows, "updated": updated}
@@ -235,6 +297,14 @@ def summary(lists, bars, calendar):
                 if len(g):
                     w(f"| {name} | {len(g)} | {p(g['5일'].mean())} | {(g['5일'] > 0).mean() * 100:.0f}% | {p(g['최고'].mean())} "
                       f"| {g['규칙'].str.startswith('익절').sum()} | {g['규칙'].str.startswith('손절').sum()} |")
+            if "추세흐름" in ok and ok["추세흐름"].astype(bool).any():
+                w("\n| 추세 흐름 | 건수 | 5일 뒤 평균 | 5일 뒤 오른 비율 | 주간 최고 평균 | +7% 먼저 | -3% 먼저 |")
+                w("|---|--:|--:|--:|--:|--:|--:|")
+                for fl in ["상승 전환", "변동 후 상승", "상승 지속", "하락 후 변동", "변동 지속", "상승 후 변동", "하락 지속", "변동 후 하락", "하락 전환"]:
+                    g = ok[ok["추세흐름"] == fl]
+                    if len(g):
+                        w(f"| {fl} | {len(g)} | {p(g['5일'].mean())} | {(g['5일'] > 0).mean() * 100:.0f}% | {p(g['최고'].mean())} "
+                          f"| {g['규칙'].str.startswith('익절').sum()} | {g['규칙'].str.startswith('손절').sum()} |")
         w("\n| 종목 | 분류 | 산 가격 | 다음날 시가 | 1일 | 2일 | 3일 | 4일 | 5일 | 주간 최고 | 주간 최저 | +7 / -3 |")
         w("|---|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|---|")
         order = t.assign(_s=t.get("5일", pd.Series(dtype=float)).fillna(-999)).sort_values(["stage", "_s"], ascending=[True, False])
@@ -306,13 +376,16 @@ button.mini svg{display:block;width:100%;height:auto;margin:4px 0 2px}.mt{displa
 .mn{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.mr{font-size:12px;margin-top:2px}
 .dn{display:grid;grid-template-columns:repeat(5,1fr);gap:2px;font-size:11.5px;margin:2px 0}.dn div{display:flex;flex-direction:column;align-items:center;line-height:1.25;min-width:0;overflow:hidden}.dl{color:var(--sub);font-size:10.5px}
 .hl{font-size:11.5px;color:var(--sub);margin-top:2px}.nbox{margin:6px 0 8px}.nbox table{min-width:520px}.nbox th,.nbox td{padding:5px 8px}.chart svg text.vlab{font-size:11px}
+.mf{min-height:20px;margin:2px 0}.tb{display:inline-block;padding:0 5px;border-radius:4px;border:1px solid currentColor;font-size:11px;font-weight:700;line-height:17px}.tb.u{color:var(--take)}.tb.d{color:var(--stop)}.tb.m{color:var(--sub)}.tb.turn.u{background:var(--take);border-color:var(--take);color:var(--card)}.tb.turn.d{background:var(--stop);border-color:var(--stop);color:var(--card)}
 </style></head><body>
 __BODY__
 <script>
 
-const R=__DATA__,N=R.days,$=id=>document.getElementById(id);
+const R=__DATA__,N=R.days,TD=R.trendDays||20,$=id=>document.getElementById(id);
 const NAMES={buy:"첫 돌파 2% 이내",over:"첫 돌파 2% 초과",near:"돌파 직전",long:"세력선",secret:"시크릿",ma20:"20일선 돌파"};const ORDER=Object.keys(NAMES);
-let mk="전체",st="전체";
+let mk="전체",st="전체",tf="";
+const FLOWS=["상승 전환","변동 후 상승","상승 지속","하락 후 변동","변동 지속","상승 후 변동","하락 지속","변동 후 하락","하락 전환","상승","변동","하락"];
+const TC=t=>t==="상승"?"u":t==="하락"?"d":"m",flowOf=x=>x.flow||x.trend||"";
 const ok=x=>mk==="전체"||x.market===mk,pct=v=>{if(v==null)return"-";const r=Math.round(v*10)/10;return(r>0?"+":"")+(r===0?"0.0":r.toFixed(1))+"%"},cls=v=>v==null?"m":v>0?"u":v<0?"d":"";
 const avg=a=>a.length?a.reduce((s,v)=>s+v,0)/a.length:null;
 function el(t,c,x){const e=document.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=x;return e}
@@ -424,7 +497,8 @@ const pts=[0,...x.days.slice(0,k)];ms.append(sv("polyline",{points:pts.map((v,i)
 pts.forEach((v,i)=>{if(i)ms.append(sv("circle",{cx:xx(i),cy:yy(v),r:2.2,fill:col(x)}))});
 const dn=el("div","dn");dn.title="날짜별 종가 수익률 (%)";for(let i=0;i<N;i++){const c=el("div");c.append(el("span","dl",`${i+1}일`),el("span",i<x.days.length?cls(x.days[i]):"m",i<x.days.length?pct(x.days[i]).replace("%",""):"-"));dn.append(c)}
 const hl=el("div","hl");hl.append(el("span","",`최고 `),el("span",cls(x.hi),pct(x.hi)),el("span","",` · 최저 `),el("span",cls(x.lo),pct(x.lo)));
-b.append(top,ms,dn,hl,el("div","mr "+(x.rule===1?"u":x.rule===-1?"d":"m"),res(x)));b.setAttribute("aria-label",`${x.name} ${pct(last(x))} ${res(x)}, 일봉 차트 열기`);
+const fw=el("div","mf");if(flowOf(x)){fw.append(el("span","tb "+TC(x.trend)+(flowOf(x).endsWith("전환")?" turn":""),flowOf(x)))}
+b.append(top,fw,ms,dn,hl,el("div","mr "+(x.rule===1?"u":x.rule===-1?"d":"m"),res(x)));b.setAttribute("aria-label",`${x.name} ${pct(last(x))} ${res(x)}, 일봉 차트 열기`);
 b.onclick=()=>{pick={code:x.code,stage:x.stage};draw();const pb=$("pick");if(pb.scrollIntoView)pb.scrollIntoView({behavior:"smooth",block:"start"})};grid.append(b)});
 sec.append(grid);box.append(sec)});
 const miss=rows.filter(x=>x.missing).length;if(miss)box.append(el("p","cap",`주가가 없는 종목 ${miss}개(거래정지·상장폐지 등)는 빠져 있습니다.`))}
@@ -432,7 +506,7 @@ const miss=rows.filter(x=>x.missing).length;if(miss)box.append(el("p","cap",`주
 function candleChart(box,x){
 const B=x.bars,at=x.at,n=B.length;box.hidden=false;
 const res=x.rule===1?`익절 (${x.ruleDay}일째)`:x.rule===-1?`손절 (${x.ruleDay}일째)`:x.days.length>=N?"둘 다 안 닿음":"진행 중";
-box.replaceChildren(el("h3","",`${x.name} · ${NAMES[x.stage]}`),el("p","cap",`목록에 나온 날(${B[at][0]}) 종가 ${Math.round(x.price).toLocaleString("ko-KR")}원에 샀다고 보고, 그 앞 ${at}거래일과 뒤 ${n-1-at}거래일의 일봉입니다. 색이 진한 쪽이 산 뒤입니다.`));
+box.replaceChildren(el("h3","",`${x.name} · ${NAMES[x.stage]}`),el("p","cap",`목록에 나온 날(${B[at][0]}) 종가 ${Math.round(x.price).toLocaleString("ko-KR")}원에 샀다고 보고, 그 앞 ${at}거래일과 뒤 ${n-1-at}거래일의 일봉입니다. 색이 진한 쪽이 산 뒤입니다.${flowOf(x)?` 산 날까지의 추세: ${x.trendBefore?x.trendBefore+" → ":""}${x.trend} (${flowOf(x)}). 진한 선이 최근 ${TD}일, 흐린 점선이 앞 ${TD}일의 고점선·저점선입니다.`:""}`));
 const lg=el("div","legend");[["var(--ink)","산 가격"],["var(--take)",`익절선 +${R.take}%`],["var(--stop)",`손절선 -${R.stop}%`]].forEach(([c,t])=>{const sp=el("span"),i=el("i");i.style.background=c;sp.append(i,document.createTextNode(t));lg.append(sp)});box.append(lg);
 const W=Math.max(320,box.clientWidth-24),narrow=W<560,H=narrow?260:320,m={l:narrow?52:62,r:narrow?58:76,t:10,b:28},iw=W-m.l-m.r,ih=H-m.t-m.b;
 const buy=x.price,take=buy*(1+R.take/100),stop=buy*(1-R.stop/100);
@@ -440,6 +514,10 @@ let lo=Math.min(stop,...B.map(b=>b[3])),hi=Math.max(take,...B.map(b=>b[2]));cons
 const bw=iw/n,X=i=>m.l+bw*(i+.5),Y=v=>m.t+ih*(1-(v-lo)/(hi-lo));
 const svg=sv("svg",{viewBox:`0 0 ${W} ${H}`,role:"img","aria-label":`${x.name} 일봉`});
 svg.append(sv("rect",{x:m.l+bw*(at+.5),y:m.t,width:Math.max(0,bw*(n-1-at)+bw/2),height:ih,fill:"var(--grid)",opacity:.55}));
+if(x.tl&&x.tl.hi){const clip="tc"+x.code+x.stage,cp=sv("clipPath",{id:clip});cp.append(sv("rect",{x:m.l,y:m.t,width:iw,height:ih}));const df=sv("defs",{});df.append(cp);svg.append(df);const g=sv("g",{"clip-path":`url(#${clip})`});
+const cut=at-TD+.5;if(x.tl.bhi&&cut>0){g.append(sv("line",{x1:X(cut),x2:X(cut),y1:m.t,y2:m.t+ih,stroke:"var(--sub)","stroke-dasharray":"1 3"}));g.append(sv("text",{x:X(cut)-4,y:m.t+12,"text-anchor":"end",class:"lab"},`앞 ${TD}일`));g.append(sv("text",{x:X(cut)+4,y:m.t+12,class:"lab"},`최근 ${TD}일`))}
+[["bhi",1],["blo",1],["hi",0],["lo",0]].forEach(([k,old])=>{const t=x.tl[k];if(!t)return;const[a,b2,d]=t;if(a[0]===b2[0])return;const c=d>0?"var(--take)":d<0?"var(--stop)":"var(--sub)";
+g.append(sv("line",{x1:X(a[0]),y1:Y(a[1]),x2:X(b2[0]),y2:Y(b2[1]),stroke:c,"stroke-width":old?1.4:2,"stroke-dasharray":old?"6 3":"",opacity:old?.6:.95}));if(!old){const e=a[1]+(b2[1]-a[1])/(b2[0]-a[0])*(at-a[0]);if(at>b2[0])g.append(sv("line",{x1:X(b2[0]),y1:Y(b2[1]),x2:X(at),y2:Y(e),stroke:c,"stroke-width":1.4,"stroke-dasharray":"3 3"}));[a,b2].forEach(q=>g.append(sv("circle",{cx:X(q[0]),cy:Y(q[1]),r:3,fill:c})))}});svg.append(g)}
 const yt=niceTicks(lo,hi).filter(t=>t>=lo&&t<=hi);yt.forEach(t=>{svg.append(sv("line",{x1:m.l,x2:m.l+iw,y1:Y(t),y2:Y(t),stroke:"var(--grid)"}));svg.append(sv("text",{x:m.l-6,y:Y(t)+4,"text-anchor":"end"},Math.round(t).toLocaleString("ko-KR")))});
 const step=Math.max(1,Math.ceil(n/(narrow?5:9)));B.forEach((b,i)=>{if(i===at||((i-at)%step===0&&Math.abs(i-at)>=step/2))svg.append(sv("text",{x:X(i),y:H-8,"text-anchor":"middle",style:i===at?"fill:var(--ink);font-weight:700":""},i===at?"산 날":b[0]))});
 const refl=[[buy,"var(--ink)","산 가격","6 4"],[take,"var(--take)",`+${R.take}%`,"2 4"],[stop,"var(--stop)",`-${R.stop}%`,"2 4"]].map(([v,c,t,d])=>{svg.append(sv("line",{x1:m.l,x2:m.l+iw,y1:Y(v),y2:Y(v),stroke:c,"stroke-width":1.5,"stroke-dasharray":d}));return{y:Y(v),t}}).sort((a,b)=>a.y-b.y);
@@ -462,15 +540,19 @@ $("daywhat").replaceChildren(el("span",R.passed>=N?"tag":"tag ing",R.passed>=N?"
 lineChart($("pathDay"),"분류별 평균 수익률 경로",R.passed>=N?"이 목록의 분류별 평균입니다. 산 날 종가를 0%로 둡니다.":`지금까지 지난 ${k}거래일까지만 그렸습니다.`,pathSeries(rows,k),N);
 const here=ORDER.filter(s=>rows.some(x=>x.stage===s));if(st!=="전체"&&!here.includes(st))st="전체";
 $("st").replaceChildren(...["전체",...here].map(s=>{const e=el("button","",s==="전체"?`전체 ${rows.length}`:`${NAMES[s]} ${rows.filter(x=>x.stage===s).length}`);e.setAttribute("aria-pressed",st===s);e.onclick=()=>{st=s;draw()};return e}));
-const shown=rows.filter(x=>st==="전체"||x.stage===st);stageCharts($("dots"),shown,k);
+const byStage=rows.filter(x=>st==="전체"||x.stage===st),fl=FLOWS.filter(t=>byStage.some(x=>flowOf(x)===t));if(tf&&!fl.includes(tf))tf="";
+$("tr").replaceChildren(...[["","모든 추세 "+byStage.length],...fl.map(t=>[t,`${t} ${byStage.filter(x=>flowOf(x)===t).length}`])].map(([t,lab])=>{const e=el("button","",lab);e.setAttribute("aria-pressed",tf===t);e.onclick=()=>{tf=t;draw()};return e}));
+const shown=byStage.filter(x=>!tf||flowOf(x)===tf);stageCharts($("dots"),shown,k);
 const px=pick&&shown.find(r=>r.code===pick.code&&r.stage===pick.stage&&!r.missing);if(px)candleChart($("pick"),px);else{$("pick").hidden=true;$("pick").replaceChildren()}
 let b=head($("daysum"),["분류","건수",`지금까지 평균 (${k}일째)`,"오른 비율","주간 최고 평균","주간 최저 평균",`+${R.take}% 먼저`,`-${R.stop}% 먼저`]);
 const part=g=>{const f=g.filter(x=>!x.missing&&k>0&&x.days.length>=k),v=f.map(x=>x.days[k-1]);return{n:f.length,mean:avg(v),win:f.length?v.filter(x=>x>0).length/f.length*100:null,hi:avg(f.map(x=>x.hi)),lo:avg(f.map(x=>x.lo)),take:f.filter(x=>x.rule===1).length,stop:f.filter(x=>x.rule===-1).length}};
 ORDER.forEach(s=>{const g=rows.filter(x=>x.stage===s);if(g.length)statRow(b,NAMES[s],part(g))});if(rows.length)statRow(b,"전체",part(rows));
-b=head($("rows"),["종목","분류","산 가격","다음날 시가",...Array.from({length:N},(_,i)=>`${i+1}일`),"주간 최고","주간 최저",`+${R.take} / -${R.stop}`]);
+b=head($("dayflow"),["추세 흐름","건수",`지금까지 평균 (${k}일째)`,"오른 비율","주간 최고 평균","주간 최저 평균",`+${R.take}% 먼저`,`-${R.stop}% 먼저`]);
+FLOWS.forEach(t=>{const g=rows.filter(x=>flowOf(x)===t);if(g.length)statRow(b,t,part(g))});
+b=head($("rows"),["종목","분류","추세 흐름","산 가격","다음날 시가",...Array.from({length:N},(_,i)=>`${i+1}일`),"주간 최고","주간 최저",`+${R.take} / -${R.stop}`]);
 const last=x=>x.missing||!x.days.length?-999:x.days[x.days.length-1];
 shown.slice().sort((a,c)=>ORDER.indexOf(a.stage)-ORDER.indexOf(c.stage)||last(c)-last(a)).forEach(x=>{const tr=el("tr"),td=el("td","l"),a=el("button","link",x.name);a.onclick=()=>{if(x.missing)return;pick={code:x.code,stage:x.stage};draw();$("pick").scrollIntoView({behavior:"smooth",block:"nearest"})};td.append(a,el("small","",x.code));
-tr.append(td,el("td","l",NAMES[x.stage]||x.stage),el("td","",Math.round(x.price).toLocaleString("ko-KR")));
+tr.append(td,el("td","l",NAMES[x.stage]||x.stage),el("td","l "+TC(x.trend),flowOf(x)||"-"),el("td","",Math.round(x.price).toLocaleString("ko-KR")));
 if(x.missing){const mm=el("td","l m","주가 없음 (거래정지·상장폐지 등)");mm.colSpan=N+4;tr.append(cell(null),mm)}else{tr.append(cell(x.open));for(let i=0;i<N;i++)tr.append(cell(x.days[i]));
 tr.append(cell(x.hi),cell(x.lo),el("td",x.rule===1?"u":x.rule===-1?"d":"m",x.rule===1?`익절 (${x.ruleDay}일째)`:x.rule===-1?`손절 (${x.ruleDay}일째)`:x.days.length>=N?"둘 다 안 닿음":"진행 중"))}b.append(tr)})}
 // ===== 첫 페이지 =====
@@ -478,6 +560,8 @@ function drawIndex(){mkButtons();const rows=R.rows.filter(ok),done=R.lists.filte
 $("sumwhat").textContent=done.length?`최근 한 달 안에서 ${N}거래일이 다 지난 목록 ${done.length}개(${done[done.length-1].day} ~ ${done[0].day})를 합친 성적입니다. 같은 종목이 여러 날 나오면 각각 셉니다.`:`아직 ${N}거래일이 다 지난 목록이 없습니다.`;
 lineChart($("pathAll"),"분류별 평균 수익률 경로",`산 날 종가를 0%로 두고, 그 뒤 ${N}거래일 동안 종가 기준 평균 수익률입니다.`,pathSeries(rows,N),N);ruleChart($("ruleAll"),rows);
 let b=head($("sum"),statCols);ORDER.forEach(s=>{const g=rows.filter(x=>x.stage===s);if(g.length)statRow(b,NAMES[s],stats(g))});if(rows.length)statRow(b,"전체",stats(rows));
+b=head($("flow"),["추세 흐름",...statCols.slice(1)]);const fr=rows.filter(x=>flowOf(x));FLOWS.forEach(t=>{const g=fr.filter(x=>flowOf(x)===t);if(g.length)statRow(b,t,stats(g))});
+$("flowwhat").textContent=fr.length?"목록에 나온 날까지의 일봉으로 본 추세입니다. 앞 20거래일과 최근 20거래일을 각각 고점끼리·저점끼리 이은 선으로 판단합니다(둘 다 오르면 상승, 둘 다 내리면 하락, 다르면 변동).":"아직 추세가 계산된 완료 목록이 없습니다.";
 b=head($("lists"),["날짜","상태","건수","지금까지 평균","+7% 먼저","-3% 먼저"]);
 R.lists.forEach(l=>{const tr=el("tr"),td=el("td","l"),a=el("a","",l.day);a.href=l.day+".html";td.append(a);const s=l[mk]||{};
 tr.append(td,el("td","l",l.passed>=N?"완료":`${l.passed}/${N}일 진행 중`),el("td","",String(mk==="전체"?l.count:s.n||0)),cell(s.mean),el("td","",s.take==null?"-":String(s.take)),el("td","",s.stop==null?"-":String(s.stop)));b.append(tr)})}
@@ -491,16 +575,18 @@ body_index = r'''<main><h1>결과 추적</h1><nav class="top"><a href="../">← 
 <div class="tabs" id="mk" aria-label="시장"></div>
 <h2>분류별 성적</h2><p class="sub" id="sumwhat"></p><div class="chart" id="pathAll"></div><div class="chart" id="ruleAll"></div>
 <details class="tv" open><summary>분류별 성적 표</summary><div class="box"><table id="sum"></table></div></details>
+<h2>추세 흐름별 성적</h2><p class="sub" id="flowwhat"></p><details class="tv" open><summary>추세 흐름별 성적 표</summary><div class="box"><table id="flow"></table></div></details>
 <h2>날짜별 목록 (최근 한 달)</h2><p class="sub">날짜를 누르면 그 목록의 종목별 차트가 열립니다. 한 달이 지난 날짜 페이지는 지워집니다.</p><div class="box"><table id="lists"></table></div>
 <footer>지난 움직임일 뿐 앞으로의 수익을 뜻하지 않습니다. 수수료와 세금(매도 0.2%)은 빠져 있습니다.</footer></main>'''
 body_day = r'''<main><h1>__DAY__ 목록 결과</h1><nav class="top"><a href="./">← 결과 추적 첫 화면</a><a href="../">스캐너 화면</a><span class="m" id="sub"></span></nav>
 <p class="sub" id="daywhat"></p><div class="tabs" id="mk" aria-label="시장"></div>
 <div class="chart" id="pathDay"></div><details class="tv" open><summary>분류별 성적 표</summary><div class="box"><table id="daysum"></table></div></details>
-<h2>분류별 종목 변화</h2><div class="tabs" id="st" aria-label="분류"></div><div class="chart" id="pick" hidden></div><div id="dots"></div>
+<details class="tv" open><summary>추세 흐름별 성적 표</summary><div class="box"><table id="dayflow"></table></div></details>
+<h2>분류별 종목 변화</h2><div class="tabs" id="st" aria-label="분류"></div><div class="tabs" id="tr" aria-label="추세 흐름"></div><div class="chart" id="pick" hidden></div><div id="dots"></div>
 <details class="tv"><summary>종목별 결과를 표로 보기 (이름을 누르면 차트)</summary><div class="box"><table id="rows"></table></div></details>
 <footer>지난 움직임일 뿐 앞으로의 수익을 뜻하지 않습니다. 수수료와 세금(매도 0.2%)은 빠져 있습니다.</footer></main>'''
 import hashlib
-VERSION = hashlib.md5((PAGE + body_day + f"{WAIT_DAYS}{TAKE}{STOP}{BEFORE}").encode()).hexdigest()[:8]   # 화면 코드가 바뀌면 완료된 페이지도 다시 만듦
+VERSION = hashlib.md5((PAGE + body_day + f"{WAIT_DAYS}{TAKE}{STOP}{BEFORE}{TREND_DAYS}{PIVOT}{FLAT}").encode()).hexdigest()[:8]   # 화면 코드가 바뀌면 완료된 페이지도 다시 만듦
 
 if __name__ == "__main__":
     main()
