@@ -100,48 +100,90 @@ if received < len(INFO) * 0.7:   # 많이 빠졌으면 멈춤 → 이전 화면�
 print(f"사용할 종목 {len(data)}개, 받지 못한 종목 {len(INFO) - received}개 (주가 받기 {time.time() - t0:.0f}초)")
 
 # ===== 섹터 나누기 =====
-# 업종 이름에 이 글자가 있으면 그 섹터로 분류 (위에서부터 먼저 맞는 것)
-BY_INDUSTRY = [
-    ("제약·바이오", ["의약", "자연과학"]), ("의료기기", ["의료용 기기"]),
-    ("반도체", ["반도체"]), ("2차전지", ["이차전지"]),
-    ("자동차", ["자동차"]), ("조선·항공·방산", ["선박", "항공기", "무기", "운송장비"]),
-    ("통신·네트워크", ["통신 및 방송 장비", "전기 통신업"]),
-    ("전력·전기장비", ["전동기", "전기장비", "케이블", "조명장치", "전기업"]),
-    ("전자부품·디스플레이", ["전자부품", "컴퓨터 및 주변장치", "영상 및 음향기기", "사진장비", "가정용 기기", "마그네틱"]),
-    ("게임·콘텐츠·광고", ["영화", "텔레비전", "오디오물", "창작", "광고", "출판업", "기록매체", "스포츠", "오락"]),
-    ("건설·건자재", ["건설", "건축", "공사업", "시멘트", "유리", "비금속 광물", "요업", "목재", "나무", "부동산", "구조용 금속"]),
-    ("철강·금속", ["철강", "비철금속", "금속 가공", "금속 주조"]),
-    ("화학·소재", ["화학", "플라스틱", "고무", "석유", "섬유제품", "직물", "펄프", "종이", "비료"]),
-    ("금융·지주", ["금융", "신탁", "은행", "보험", "회사 본부"]),
-    ("기계·장비", ["기계", "측정"]),
-    ("음식료", ["식품", "음료", "식료품", "사료", "육류", "수산물", "과실", "곡물", "유지", "작물", "담배", "농·축산물"]),
-    ("의류·생활·유통", ["의복", "의류", "섬유", "가죽", "신발", "가구", "생활용품", "도매업", "소매업", "중개업", "귀금속", "그외 기타 제품", "운동"]),
-    ("소프트웨어·인터넷", ["인터넷", "프로그래밍", "정보 서비스"]),
-]
-# 주요 제품에 이 글자가 있으면 더 정확한 섹터로 바꿈 (가장 먼저 적힌 제품을 따름)
-BY_PRODUCT = {"반도체": "반도체", "웨이퍼": "반도체", "2차전지": "2차전지", "이차전지": "2차전지", "리튬": "2차전지",
-              "로봇": "로봇", "디스플레이": "전자부품·디스플레이", "LCD": "전자부품·디스플레이", "OLED": "전자부품·디스플레이",
-              "화장품": "화장품", "게임": "게임·콘텐츠·광고", "의료기기": "의료기기", "의약": "제약·바이오"}
-KEEP = {"제약·바이오", "의료기기", "반도체", "2차전지", "자동차", "조선·항공·방산", "게임·콘텐츠·광고", "금융·지주", "음식료"}
+# 이름에 들어간 글자로 추측하지 않고, 실제로 쓰는 분류를 받아 옵니다.
+#  - 섹터: WICS(에프앤가이드 산업분류) 10개 섹터 — 국내 증권사 리포트·지수에서 쓰는 기준
+#  - 업종: 네이버 증권 업종 — 증권사 앱·네이버 증권에서 보는 세부 업종
+# WICS에 없는 종목은 같은 네이버 업종 종목들이 가장 많이 속한 섹터를 따릅니다.
+WICS_CODES = {"G10": "에너지", "G15": "소재", "G20": "산업재", "G25": "경기관련소비재", "G30": "필수소비재",
+              "G35": "건강관리", "G40": "금융", "G45": "IT", "G50": "커뮤니케이션서비스", "G55": "유틸리티"}
+NAVER = "https://finance.naver.com"
 
-def to_sector(industry, product):
-    if "소프트웨어" in industry:                     # '전자부품, 컴퓨터...' 같은 이름과 섞이지 않게 먼저 확인
-        sector = "소프트웨어·인터넷"
+def page_text(res):
+    """네이버 증권 페이지는 EUC-KR이라 글자가 깨지지 않게 직접 풉니다."""
+    head = (res.headers.get("content-type", "") + res.content[:3000].decode("ascii", "ignore")).lower()
+    return res.content.decode("cp949" if ("euc-kr" in head or "ks_c_5601" in head) else "utf-8", errors="replace")
+
+def naver_industry():
+    """네이버 업종 목록 → 업종마다 속한 종목. {종목코드: 업종 이름}"""
+    res = requests.get(f"{NAVER}/sise/sise_group.naver", params={"type": "upjong"}, headers={"User-Agent": "Mozilla/5.0"})
+    res.raise_for_status()
+    groups = dict(re.findall(r'sise_group_detail\.naver\?type=upjong&(?:amp;)?no=(\d+)"[^>]*>\s*([^<]+?)\s*<', page_text(res)))
+    def members(no):
+        for attempt in range(3):
+            try:
+                r = session().get(f"{NAVER}/sise/sise_group_detail.naver", params={"type": "upjong", "no": no})
+                r.raise_for_status()
+                return no, set(re.findall(r'/item/main\.naver\?code=(\d{6})', page_text(r)))
+            except Exception:
+                time.sleep(1 + attempt)
+        return no, set()
+    found = {}
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        for no, codes in pool.map(members, groups):
+            for code in codes:
+                found.setdefault(code, groups[no].strip())
+    return found, len(groups)
+
+def wics_sector():
+    """WICS 10개 섹터 구성종목. {종목코드: 섹터 이름}"""
+    url = "http://www.wiseindex.com/Index/GetIndexComponets"
+    for back in range(10):                       # 주말·휴일이면 하루씩 앞으로
+        dt = (now - pd.Timedelta(days=back)).strftime("%Y%m%d")
+        if requests.get(url, params={"ceil_yn": 0, "dt": dt, "sec_cd": "G10"}).json().get("list"):
+            break
     else:
-        sector = next((s for s, words in BY_INDUSTRY if any(w in industry for w in words)), "기타 서비스")
-    if sector in KEEP:
-        return sector
-    found = [(product.find(w), s) for w, s in BY_PRODUCT.items() if w in product[:20]]   # 앞쪽에 적힌 대표 제품만
-    return min(found)[1] if found else sector
+        return {}
+    found = {}
+    for sec_cd, sec_name in WICS_CODES.items():
+        for row in requests.get(url, params={"ceil_yn": 0, "dt": dt, "sec_cd": sec_cd}).json().get("list", []):
+            found[str(row.get("CMP_CD", "")).zfill(6)] = sec_name
+    return found
 
-SECTOR = {}
+try:
+    INDUSTRY, n_groups = naver_industry()
+except Exception as e:
+    INDUSTRY, n_groups = {}, 0
+    print("네이버 업종을 받지 못했습니다:", type(e).__name__)
+try:
+    WICS = wics_sector()
+except Exception as e:
+    WICS = {}
+    print("WICS 섹터를 받지 못했습니다:", type(e).__name__)
+
+# WICS에 없는 종목: 같은 네이버 업종에서 가장 많은 섹터
+by_industry = {}
+for code, ind in INDUSTRY.items():
+    if code in WICS:
+        by_industry.setdefault(ind, []).append(WICS[code])
+MAJOR = {ind: max(set(v), key=v.count) for ind, v in by_industry.items()}
+
+PRODUCT = {}
 try:
     desc = fdr.StockListing("KRX-DESC").fillna("")
-    columns = ("Industry", "Products") if "Products" in desc.columns else ("Sector", "Industry")
-    for code, industry, product in zip(desc["Code"], desc[columns[0]].astype(str), desc[columns[1]].astype(str)):
-        SECTOR[code] = (to_sector(industry, product), industry, product)
+    col = "Products" if "Products" in desc.columns else "Industry"
+    PRODUCT = dict(zip(desc["Code"], desc[col].astype(str)))
 except Exception as e:
-    print("업종 정보를 받지 못해 '분류 없음'으로 표시합니다:", type(e).__name__)
+    print("주요 제품 정보를 받지 못했습니다:", type(e).__name__)
+
+def sector_of(code):
+    industry = INDUSTRY.get(code, "")
+    sector = WICS.get(code) or MAJOR.get(industry) or (industry if not WICS else "") or "분류 없음"
+    return sector, industry, PRODUCT.get(code, "")
+
+SECTOR = {code: sector_of(code) for code in INFO}
+print(f"분류: 네이버 업종 {n_groups}개 ({sum(c in INDUSTRY for c in INFO)}종목), "
+      f"WICS 섹터 {sum(c in WICS for c in INFO)}종목 + 업종으로 채움 {sum(c not in WICS and SECTOR[c][0] != '분류 없음' for c in INFO)}종목, "
+      f"분류 없음 {sum(SECTOR[c][0] == '분류 없음' for c in INFO)}종목")
 
 # ===== 단계 판단 =====
 def current_stage(df):
@@ -266,7 +308,7 @@ for key, label in labels.items():
 in_session = last_day == now.normalize() and now.hour < 16
 if not in_session:                                # 장이 끝난 뒤에만 저장 (장중 가격은 바뀔 수 있음)
     os.makedirs("history", exist_ok=True)
-    keep = ["stage", "code", "name", "market", "sector", "price", "line"]
+    keep = ["stage", "code", "name", "market", "sector", "industry", "price", "line"]
     saved = pd.DataFrame([{k: x[k] for k in keep} for x in items], columns=keep)
     saved.to_csv(f"history/{last_day:%Y-%m-%d}.csv", index=False, encoding="utf-8-sig")
     print(f"오늘 목록 저장: history/{last_day:%Y-%m-%d}.csv ({len(saved)}건)")
@@ -338,7 +380,7 @@ $("what").textContent=q?`검색 결과 ${it.length}개 (분류 탭에 있고 위
 $("list").replaceChildren(...(it.length?it.slice(0,lim).flatMap(x=>{const top=[];if(x.sector!==before){before=x.sector;const e=el("h3","sec",x.sector);e.append(el("small","",cnt[x.sector]+"개"));top.push(e)}const c=el("article"),t=el("div","top"),l=el("div"),h=el("h2"),a=el("a","",x.name);a.href="https://finance.naver.com/item/main.naver?code="+x.code;a.target="_blank";a.rel="noopener";h.append(a);l.append(h,el("span","code",x.code+" · "+x.market+(q?" · "+S.find(s=>s[0]===x.stage)[1]:"")));if(x.warn)l.append(el("span","bad",x.warn));
 const p=el("div","price",won(x.price));p.append(el("div",x.change>0?"u":x.change<0?"d":"",pct(x.change)));t.append(l,p);const g=el("div");g.innerHTML=chart(x);const dl=el("dl");
 const f=x.stage==="ma20"?[[`${D.rule.ma20}일선`,won(x.line)],["현재가 위치",pct(x.above)],["돌파일",`${x.crossDay} (${x.since?x.since+"일 전":"오늘"})`],["돌파일 종가",`선보다 ${pct(x.crossAbove)}`],["거래량(20일 평균)",x.vol.toFixed(1)+"배"],["거래대금",eok(x.money)]]:x.ma?[[`${D.rule.ma}일선`,won(x.line)],["현재가 위치",pct(x.above)],[`지난 ${D.rule.quiet}일`,x.pastHigh<0?"닿은 적 없음":`최고 ${pct(x.pastHigh)}`],["거래량(20일 평균)",x.vol.toFixed(1)+"배"],["거래대금",eok(x.money)]]:x.top?[["위쪽 1/3 지점",won(x.line)],["전일 종가",won(x.top)],["전일 상승률",pct(x.prevRise)],["현재가 위치",x.price>=x.top?"전일 종가 위":"1/3 구간 안"],["아래꼬리",x.lowOk?"1/3 위 유지":"1/3 아래 다녀옴"],["거래량(20일 평균)",x.vol.toFixed(1)+"배"],["거래대금",eok(x.money)]]:[["기준선",won(x.line)],[`+${D.rule.above}% 선`,won(x.line*(1+D.rule.above/100))],["기준선 대비",pct(x.above)],["기준봉",`${x.refDay} (${x.wait}일 전)`],["거래량(20일 평균)",x.vol.toFixed(1)+"배"],["거래대금",eok(x.money)]];if(x.stage!=="near"&&!x.ma&&!x.top)f.push([`+${D.rule.take}% 가격`,won(x.price*(1+D.rule.take/100))],[`-${D.rule.stop}% 가격`,won(x.price*(1-D.rule.stop/100))]);
-f.forEach(([k,v])=>{const d=el("div");d.append(el("dt","",k),el("dd","",v));dl.append(d)});c.append(t);if(x.product||x.industry)c.append(el("p","biz",x.product||x.industry));c.append(g,dl);return[...top,c]}):[el("p","none",q?"찾는 종목이 없습니다.":"이 조건에 맞는 종목이 없습니다. 다른 단계나 필터를 눌러 보세요.")]))}
+f.forEach(([k,v])=>{const d=el("div");d.append(el("dt","",k),el("dd","",v));dl.append(d)});c.append(t);const bz=[x.industry,x.product].filter(Boolean).join(" · ");if(bz)c.append(el("p","biz",bz));c.append(g,dl);return[...top,c]}):[el("p","none",q?"찾는 종목이 없습니다.":"이 조건에 맞는 종목이 없습니다. 다른 단계나 필터를 눌러 보세요.")]))}
 $("q").oninput=()=>{lim=40;draw()};$("more").onclick=()=>{lim+=40;draw()};draw();
 </script></body></html>
 '''
