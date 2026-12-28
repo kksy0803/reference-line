@@ -80,6 +80,8 @@ def week_result(day, row, df):
     res["최저"] = pc(l[i + 1:i + WAIT_DAYS + 1].min())
     t, _ = trend_on(df, i)
     res["추세흐름"] = t.get("flow", "")
+    res["추세"] = t.get("trend", "")
+    res["마지막고가"] = pc(h[i + WAIT_DAYS])
     res["규칙"] = "둘 다 안 닿음"
     for k in range(1, WAIT_DAYS + 1):
         if pc(c[i + k]) >= TAKE:
@@ -182,6 +184,7 @@ def track_one(day, df):
     won = lambda v: int(round(float(v)))
     bars = [[d.strftime("%m/%d"), won(o[j]), won(h[j]), won(l[j]), won(c[j])] for j, d in enumerate(df.index[s:i + n + 1], s)]
     return {"price": float(entry), "open": pc(o[i + 1]) if n else None, "days": days,
+            "highs": [pc(h[i + k]) for k in range(1, n + 1)],          # 날마다 고가 (산 가격 대비 %)
             "hi": pc(h[i + 1:i + n + 1].max()) if n else None, "lo": pc(l[i + 1:i + n + 1].min()) if n else None,
             "rule": rule, "ruleDay": rule_day, "bars": bars, "at": i - s, **trend,
             "tl": {k: [[a - s, v] for a, v in pts[:2]] + [pts[2]] for k, pts in tl.items()}}
@@ -222,7 +225,7 @@ def build_site(lists, bars, calendar):
                         "take": sum(x["rule"] == 1 for x in g), "stop": sum(x["rule"] == -1 for x in g)}
         meta.append(info)
         if passed >= WAIT_DAYS:
-            done_rows += [{k: x.get(k) for k in ("stage", "market", "days", "rule", "hi", "lo", "missing", "trend", "flow")} for x in rows]
+            done_rows += [{k: x.get(k) for k in ("stage", "market", "days", "rule", "hi", "lo", "missing", "trend", "flow", "highs")} for x in rows]
         path = f"{SITE}/{day}.html"
         if passed >= WAIT_DAYS and os.path.exists(path):          # 완료된 목록은 결과가 더 바뀌지 않으므로 다시 쓰지 않음
             with open(path, encoding="utf-8") as fh:
@@ -299,6 +302,14 @@ def summary(lists, bars, calendar):
                 if len(g):
                     w(f"| {name} | {len(g)} | {p(g['5일'].mean())} | {(g['5일'] > 0).mean() * 100:.0f}% | {p(g['최고'].mean())} "
                       f"| {g['규칙'].str.startswith('익절').sum()} | {g['규칙'].str.startswith('손절').sum()} |")
+            if "추세" in ok and ok["추세"].astype(bool).any():
+                w(f"\n| 추세 (최근 20일) | 건수 | {WAIT_DAYS}일째 고가 평균 | 고가가 산 가격보다 높음 | {WAIT_DAYS}일째 종가 평균 | 주간 최고 평균 | +7% 먼저 | -3% 먼저 |")
+                w("|---|--:|--:|--:|--:|--:|--:|--:|")
+                for tn in ("상승", "변동", "하락"):
+                    g = ok[ok["추세"] == tn]
+                    if len(g):
+                        w(f"| {tn} | {len(g)} | {p(g['마지막고가'].mean())} | {(g['마지막고가'] > 0).mean() * 100:.0f}% | {p(g['5일'].mean())} "
+                          f"| {p(g['최고'].mean())} | {g['규칙'].str.startswith('익절').sum()} | {g['규칙'].str.startswith('손절').sum()} |")
             if "추세흐름" in ok and ok["추세흐름"].astype(bool).any():
                 w("\n| 추세 흐름 | 건수 | 5일 뒤 평균 | 5일 뒤 오른 비율 | 주간 최고 평균 | +7% 먼저 | -3% 먼저 |")
                 w("|---|--:|--:|--:|--:|--:|--:|")
@@ -388,6 +399,23 @@ const NAMES={buy:"첫 돌파 2% 이내",over:"첫 돌파 2% 초과",near:"돌파
 let mk="전체",st="전체",tf="";
 const FLOWS=["상승 전환","변동 후 상승","상승 지속","하락 후 변동","변동 지속","상승 후 변동","하락 지속","변동 후 하락","하락 전환","상승","변동","하락"];
 const TC=t=>t==="상승"?"u":t==="하락"?"d":"m",flowOf=x=>x.flow||x.trend||"";
+const TRENDS=["상승","변동","하락"],TCOL={상승:"var(--take)",변동:"var(--zero)",하락:"var(--stop)"};
+function trendBlock(box,tbl,rows,k){// 마지막 날(k일째) 고가와 산 가격 비교, 최근 20일 추세별
+const f=rows.filter(x=>!x.missing&&x.trend&&k>0&&x.days.length>=k&&x.highs&&x.highs.length>=k);
+const G=TRENDS.map(t=>{const g=f.filter(x=>x.trend===t),h=g.map(x=>x.highs[k-1]),c=g.map(x=>x.days[k-1]);
+return{t,n:g.length,hi:avg(h),up:g.length?h.filter(v=>v>0).length/g.length*100:null,close:avg(c),week:avg(g.map(x=>x.hi)),take:g.filter(x=>x.rule===1).length,stop:g.filter(x=>x.rule===-1).length}}).filter(s=>s.n);
+const b=head(tbl,["추세 (최근 20일)","건수",`${k}일째 고가 평균`,"고가가 산 가격보다 높음",`${k}일째 종가 평균`,"주간 최고 평균",`+${R.take}% 먼저`,`-${R.stop}% 먼저`]);
+G.forEach(s=>{const tr=el("tr");tr.append(el("td","l "+TC(s.t),s.t),el("td","",String(s.n)),cell(s.hi),el("td","",s.up.toFixed(0)+"%"),cell(s.close),cell(s.week),el("td","",`${s.take} (${(s.take/s.n*100).toFixed(0)}%)`),el("td","",`${s.stop} (${(s.stop/s.n*100).toFixed(0)}%)`));b.append(tr)});
+box.replaceChildren();if(!G.length){box.append(el("div","empty",k?"추세가 계산된 종목이 없습니다.":"아직 다음 거래일이 지나지 않았습니다."));return}
+box.append(el("h3","",`추세별 ${k}일째 고가 (산 가격 대비)`),el("p","cap",`목록에 나온 날 종가에 샀다고 보고, ${k}일째 날의 고가가 산 가격보다 몇 % 높거나 낮았는지의 평균입니다. 막대 옆 괄호는 고가가 산 가격보다 높았던 종목 비율입니다. 추세는 산 날까지 최근 ${TD}거래일의 몸통 고점선·저점선으로 정했습니다.`));
+const W=Math.max(300,box.clientWidth-24),lw=64,rw=150,bh=30,gap=14,H=G.length*(bh+gap)+28,iw=W-lw-rw;
+const vals=G.map(s=>s.hi),lo=Math.min(0,...vals),hi=Math.max(0,...vals),span=(hi-lo)||1,X=v=>lw+iw*(v-lo)/span;
+const svg=sv("svg",{viewBox:`0 0 ${W} ${H}`,role:"img","aria-label":`추세별 ${k}일째 고가 평균`});
+svg.append(sv("line",{x1:X(0),x2:X(0),y1:0,y2:H-22,stroke:"var(--zero)","stroke-width":1.5}));svg.append(sv("text",{x:X(0),y:H-6,"text-anchor":"middle"},"산 가격 0%"));
+G.forEach((s,i)=>{const y=i*(bh+gap)+4,x0=X(Math.min(0,s.hi)),x1=X(Math.max(0,s.hi));
+svg.append(sv("text",{x:lw-8,y:y+bh/2+5,"text-anchor":"end",class:"lab"},s.t));
+const r=sv("rect",{x:x0,y,width:Math.max(2,x1-x0),height:bh,rx:4,fill:TCOL[s.t]});r.append(sv("title",{},`${s.t} ${s.n}종목: ${k}일째 고가 평균 ${pct(s.hi)}, 산 가격보다 높음 ${s.up.toFixed(0)}%`));svg.append(r);
+svg.append(sv("text",{x:Math.max(x1,X(0))+8,y:y+bh/2+5,class:"lab"},`${pct(s.hi)} (${s.up.toFixed(0)}%) · ${s.n}종목`))});box.append(svg)}
 const ok=x=>mk==="전체"||x.market===mk,pct=v=>{if(v==null)return"-";const r=Math.round(v*10)/10;return(r>0?"+":"")+(r===0?"0.0":r.toFixed(1))+"%"},cls=v=>v==null?"m":v>0?"u":v<0?"d":"";
 const avg=a=>a.length?a.reduce((s,v)=>s+v,0)/a.length:null;
 function el(t,c,x){const e=document.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=x;return e}
@@ -549,6 +577,7 @@ const px=pick&&shown.find(r=>r.code===pick.code&&r.stage===pick.stage&&!r.missin
 let b=head($("daysum"),["분류","건수",`지금까지 평균 (${k}일째)`,"오른 비율","주간 최고 평균","주간 최저 평균",`+${R.take}% 먼저`,`-${R.stop}% 먼저`]);
 const part=g=>{const f=g.filter(x=>!x.missing&&k>0&&x.days.length>=k),v=f.map(x=>x.days[k-1]);return{n:f.length,mean:avg(v),win:f.length?v.filter(x=>x>0).length/f.length*100:null,hi:avg(f.map(x=>x.hi)),lo:avg(f.map(x=>x.lo)),take:f.filter(x=>x.rule===1).length,stop:f.filter(x=>x.rule===-1).length}};
 ORDER.forEach(s=>{const g=rows.filter(x=>x.stage===s);if(g.length)statRow(b,NAMES[s],part(g))});if(rows.length)statRow(b,"전체",part(rows));
+trendBlock($("trendDay"),$("trendDayT"),rows,k);
 b=head($("dayflow"),["추세 흐름","건수",`지금까지 평균 (${k}일째)`,"오른 비율","주간 최고 평균","주간 최저 평균",`+${R.take}% 먼저`,`-${R.stop}% 먼저`]);
 FLOWS.forEach(t=>{const g=rows.filter(x=>flowOf(x)===t);if(g.length)statRow(b,t,part(g))});
 b=head($("rows"),["종목","분류","추세 흐름","산 가격","다음날 시가",...Array.from({length:N},(_,i)=>`${i+1}일`),"주간 최고","주간 최저",`+${R.take} / -${R.stop}`]);
@@ -562,6 +591,7 @@ function drawIndex(){mkButtons();const rows=R.rows.filter(ok),done=R.lists.filte
 $("sumwhat").textContent=done.length?`최근 한 달 안에서 ${N}거래일이 다 지난 목록 ${done.length}개(${done[done.length-1].day} ~ ${done[0].day})를 합친 성적입니다. 같은 종목이 여러 날 나오면 각각 셉니다.`:`아직 ${N}거래일이 다 지난 목록이 없습니다.`;
 lineChart($("pathAll"),"분류별 평균 수익률 경로",`산 날 종가를 0%로 두고, 그 뒤 ${N}거래일 동안 종가 기준 평균 수익률입니다.`,pathSeries(rows,N),N);ruleChart($("ruleAll"),rows);
 let b=head($("sum"),statCols);ORDER.forEach(s=>{const g=rows.filter(x=>x.stage===s);if(g.length)statRow(b,NAMES[s],stats(g))});if(rows.length)statRow(b,"전체",stats(rows));
+trendBlock($("trendAll"),$("trendAllT"),rows,N);
 b=head($("flow"),["추세 흐름",...statCols.slice(1)]);const fr=rows.filter(x=>flowOf(x));FLOWS.forEach(t=>{const g=fr.filter(x=>flowOf(x)===t);if(g.length)statRow(b,t,stats(g))});
 $("flowwhat").textContent=fr.length?"목록에 나온 날까지의 일봉으로 본 추세입니다. 꼬리는 빼고 캔들 몸통의 위끝·아래끝으로, 앞 20거래일과 최근 20거래일을 각각 몸통 고점끼리·저점끼리 이은 선으로 판단합니다(둘 다 오르면 상승, 둘 다 내리면 하락, 다르면 변동).":"아직 추세가 계산된 완료 목록이 없습니다.";
 b=head($("lists"),["날짜","상태","건수","지금까지 평균","+7% 먼저","-3% 먼저"]);
@@ -577,13 +607,15 @@ body_index = r'''<main><h1>결과 추적</h1><nav class="top"><a href="../">← 
 <div class="tabs" id="mk" aria-label="시장"></div>
 <h2>분류별 성적</h2><p class="sub" id="sumwhat"></p><div class="chart" id="pathAll"></div><div class="chart" id="ruleAll"></div>
 <details class="tv" open><summary>분류별 성적 표</summary><div class="box"><table id="sum"></table></div></details>
-<h2>추세 흐름별 성적</h2><p class="sub" id="flowwhat"></p><details class="tv" open><summary>추세 흐름별 성적 표</summary><div class="box"><table id="flow"></table></div></details>
+<h2>추세별 결과 (상승·변동·하락)</h2><div class="chart" id="trendAll"></div><details class="tv" open><summary>추세별 결과 표</summary><div class="box"><table id="trendAllT"></table></div></details>
+<h2>추세 흐름별 성적</h2><p class="sub" id="flowwhat"></p><details class="tv"><summary>추세 흐름별 성적 표 (앞 20일 → 최근 20일, 9가지)</summary><div class="box"><table id="flow"></table></div></details>
 <h2>날짜별 목록 (최근 한 달)</h2><p class="sub">날짜를 누르면 그 목록의 종목별 차트가 열립니다. 한 달이 지난 날짜 페이지는 지워집니다.</p><div class="box"><table id="lists"></table></div>
 <footer>지난 움직임일 뿐 앞으로의 수익을 뜻하지 않습니다. 수수료와 세금(매도 0.2%)은 빠져 있습니다.</footer></main>'''
 body_day = r'''<main><h1>__DAY__ 목록 결과</h1><nav class="top"><a href="./">← 결과 추적 첫 화면</a><a href="../">스캐너 화면</a><span class="m" id="sub"></span></nav>
 <p class="sub" id="daywhat"></p><div class="tabs" id="mk" aria-label="시장"></div>
 <div class="chart" id="pathDay"></div><details class="tv" open><summary>분류별 성적 표</summary><div class="box"><table id="daysum"></table></div></details>
-<details class="tv" open><summary>추세 흐름별 성적 표</summary><div class="box"><table id="dayflow"></table></div></details>
+<h2>추세별 결과 (상승·변동·하락)</h2><div class="chart" id="trendDay"></div><details class="tv" open><summary>추세별 결과 표</summary><div class="box"><table id="trendDayT"></table></div></details>
+<details class="tv"><summary>추세 흐름별 성적 표 (앞 20일 → 최근 20일, 9가지)</summary><div class="box"><table id="dayflow"></table></div></details>
 <h2>분류별 종목 변화</h2><div class="tabs" id="st" aria-label="분류"></div><div class="tabs" id="tr" aria-label="추세 흐름"></div><div class="chart" id="pick" hidden></div><div id="dots"></div>
 <details class="tv"><summary>종목별 결과를 표로 보기 (이름을 누르면 차트)</summary><div class="box"><table id="rows"></table></div></details>
 <footer>지난 움직임일 뿐 앞으로의 수익을 뜻하지 않습니다. 수수료와 세금(매도 0.2%)은 빠져 있습니다.</footer></main>'''
