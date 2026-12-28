@@ -42,7 +42,11 @@ def load(code):
             df = pd.DataFrame(rows, columns=["Date", "Open", "High", "Low", "Close"])
             df.index = pd.to_datetime(df.pop("Date"), format="%Y%m%d")
             df = df.astype(float)
-            return df[df["Open"] > 0]
+            df = df[df["Open"] > 0]
+            now = pd.Timestamp.now(tz="Asia/Seoul").tz_localize(None)
+            if now.hour < 16:                        # 장중이면 아직 정해지지 않은 오늘 봉은 뺌
+                df = df[df.index < now.normalize()]
+            return df
         except Exception:
             time.sleep(1 + attempt)
     return None
