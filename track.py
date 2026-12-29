@@ -161,6 +161,67 @@ def trend_on(df, i):
     return {"trend": now_label, "trendBefore": before, "flow": FLOW.get((before, now_label), now_label)}, lines
 
 
+# ===== 업종 (네이버 증권 업종, scan.py와 같은 방법) =====
+def walk(obj):
+    """JSON 안의 모든 사전(dict)을 차례로 꺼냄 (응답 모양이 바뀌어도 읽을 수 있게)."""
+    if isinstance(obj, dict):
+        yield obj
+        obj = list(obj.values())
+    if isinstance(obj, list):
+        for x in obj:
+            yield from walk(x)
+
+ID_KEYS = ("no", "industryCode", "upjongCode", "groupNo", "code", "id")
+NAME_KEYS = ("name", "industryName", "upjongName", "groupName", "korName")
+API = "https://m.stock.naver.com/api/stocks/industry"
+JSON_HEAD = {"User-Agent": "Mozilla/5.0", "Accept": "application/json"}
+
+def naver_industry(want):
+    """네이버 증권 업종 목록 → 업종마다 속한 종목. {종목코드: 업종 이름} (want: 찾을 종목코드 모음)
+    2026년 11월 네이버 증권 개편으로 예전 페이지(finance.naver.com/sise/sise_group)는 새 사이트로 넘어가므로
+    새 사이트 화면이 쓰는 JSON(m.stock.naver.com/api/stocks/industry)을 읽습니다."""
+    groups = {}
+    for page in range(1, 6):                         # 업종 목록도 100개씩 나뉘어 있으므로 끝까지 넘김
+        res = requests.get(API, params={"page": page, "pageSize": 100}, headers=JSON_HEAD, timeout=15)
+        if page == 1:
+            print(f"  네이버 업종 목록: HTTP {res.status_code}, {len(res.content):,}바이트, 앞부분 {res.text[:150]!r}")
+        res.raise_for_status()
+        before = len(groups)
+        for d in walk(res.json()):
+            no = next((str(d[k]) for k in ID_KEYS if str(d.get(k, "")).isdigit()), None)
+            name = next((d[k].strip() for k in NAME_KEYS if isinstance(d.get(k), str) and d[k].strip()), None)
+            if no and name and not re.fullmatch(r"\d{6}", no):      # 6자리면 종목코드이므로 제외
+                groups.setdefault(no, name)
+        if len(groups) == before:
+            break
+    def members(no):
+        seen = set()
+        for page in range(1, 31):                    # 100종목씩, 새 종목이 안 나올 때까지
+            for attempt in range(3):
+                try:
+                    r = requests.get(f"{API}/{no}", params={"page": page, "pageSize": 100}, headers=JSON_HEAD, timeout=15)
+                    r.raise_for_status()
+                    break
+                except Exception:
+                    time.sleep(1 + attempt)
+            else:
+                return no, seen & want
+            got = (set(re.findall(r'"\w*[cC]ode"\s*:\s*"(\d{6})"', r.text))      # itemCode 같은 '코드' 필드
+                   or set(re.findall(r'"(\d{6})"', r.text)))                      # 없으면 6자리 문자열 전부
+            if not got - seen:                       # 새 종목코드가 더 안 나오면 끝
+                break
+            seen |= got
+        return no, seen & want
+    found = {}
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        for no, codes in pool.map(members, groups):
+            for code in codes:
+                found.setdefault(code, groups[no])
+    if not found:
+        print("  업종별 종목을 찾지 못했습니다. 업종 수:", len(groups))
+    return found, len(groups)
+
+
 def track_one(day, df):
     """결과 추적 사이트용: 지금까지 지난 날만큼의 결과와 차트용 일봉"""
     if df is None or day not in df.index:

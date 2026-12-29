@@ -107,6 +107,13 @@ def main():
             "n": len(v), "mean": T.num(sum(v) / len(v)), "up": sum(x > 0 for x in v) / len(v) * 100}
 
     # 2) 지금 점검할 종목
+    want = {str(c).zfill(6) for d in current for c in lists[d]["code"]}
+    try:                                                       # 업종은 지금 네이버 증권 업종으로 다시 받음 (예전 목록에 비어 있어도 채워짐)
+        industry, n_groups = T.naver_industry(want)
+        print(f"업종: 네이버 업종 {n_groups}개, 점검 종목 {len(want)}개 중 {sum(c in industry for c in want)}개 찾음")
+    except Exception as e:
+        industry = {}
+        print("네이버 업종을 받지 못했습니다:", repr(e)[:300])
     rows, metas = [], []
     for d in sorted(current, reverse=True):
         day = pd.Timestamp(d)
@@ -142,7 +149,12 @@ def main():
             s0 = max(0, i - T.BEFORE)
             won = lambda v: int(round(float(v)))
             b = bucket(days[-1])
+            text = lambda k: r.get(k) if isinstance(r.get(k), str) and r.get(k) != "분류 없음" else ""
+            # 네이버 업종 → 목록에 저장된 네이버 업종 → (네이버를 아예 못 받은 날만) 저장된 섹터
+            sector = industry.get(code) or text("industry") or ("" if industry else text("sector")) or "분류 없음"
+            trend, _ = T.trend_on(df, i)
             rows.append({"list": d, "stage": r["stage"], "code": code, "name": r["name"], "market": r.get("market") or "",
+                         "sector": sector, "flow": trend.get("flow", ""), "trend": trend.get("trend", ""),
                          "price": float(entry), "cur": float(c[i + n]), "now": days[-1], "days": days, "t": n,
                          "live": bool(live and df.index[i + n] == now.normalize()),
                          "open": pc(o[i + 1]), "hi": pc(hi_px), "lo": pc(l[i + 1:i + n + 1].min()), "rule": rule, "ruleDay": rule_day,
@@ -211,7 +223,10 @@ button.mini svg{display:block;width:100%;height:auto;margin:4px 0 2px}.mt{displa
 .dn{display:grid;grid-template-columns:repeat(5,1fr);gap:2px;font-size:11.5px;margin:2px 0}.dn div{display:flex;flex-direction:column;align-items:center;line-height:1.25;min-width:0;overflow:hidden}.dl{color:var(--sub);font-size:10.5px}
 .hl{font-size:11.5px;color:var(--sub);margin-top:2px}.nbox{margin:6px 0 8px}.nbox table{min-width:520px}.nbox th,.nbox td{padding:5px 8px}.chart svg text.vlab{font-size:11px}
 
-h4{font-size:14px;margin:14px 0 0;color:var(--sub)}
+h4{font-size:14px;margin:16px 0 0;color:var(--ink)}
+.sg{margin:6px 0 0 0;padding-left:10px;border-left:2px solid var(--rule)}h5{font-size:13px;margin:10px 0 4px;color:var(--sub);font-weight:700}.sgn{color:var(--sub);font-weight:400}
+.tags{display:flex;flex-wrap:wrap;gap:4px;margin:2px 0 2px}.tags .sec{font-size:11px;color:var(--sub);border:1px solid var(--rule);border-radius:4px;padding:0 5px;line-height:17px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tb{display:inline-block;padding:0 5px;border-radius:4px;border:1px solid currentColor;font-size:11px;font-weight:700;line-height:17px}.tb.u{color:var(--take)}.tb.d{color:var(--stop)}.tb.m{color:var(--sub)}.tb.turn.u{background:var(--take);border-color:var(--take);color:var(--card)}.tb.turn.d{background:var(--stop);border-color:var(--stop);color:var(--card)}
 .dn.mid{grid-template-columns:repeat(2,1fr)}.flags{display:flex;flex-wrap:wrap;gap:4px;margin:4px 0 2px}
 .flag{font-size:11.5px;padding:1px 6px;border-radius:999px;border:1px solid var(--rule)}.flag.take{background:var(--take);color:#fff;border-color:transparent}.flag.stop{background:var(--stop);color:#fff;border-color:transparent}.flag.warn{background:var(--warn);color:var(--warnink);border-color:transparent}
 .ref{font-size:11.5px;margin-top:4px;line-height:1.35}.ref span.m{color:var(--sub)}
@@ -222,7 +237,7 @@ td.hc{text-align:center;vertical-align:middle;min-width:96px}td.hc b{display:blo
 <h2>과거에 같은 모양이었던 종목은 5일 뒤 어떻게 끝났나</h2>
 <p class="sub">결과 추적이 끝난 과거 목록에서, 같은 분류이고 1일째(또는 2일째) 종가 수익률이 같은 구간에 있던 종목들의 5일 뒤 평균과 오른 비율입니다. 칸 색이 진할수록 평균이 크게 오르거나(빨강) 내렸습니다(파랑). 건수가 적은 칸은 우연일 수 있습니다.</p>
 <div class="tabs" id="ht" data-t="1"></div><div class="box"><table id="heat"></table></div>
-<h2>지금 점검할 종목</h2><div class="tabs" id="mk" aria-label="시장"></div><div class="tabs" id="st" aria-label="분류"></div>
+<h2>지금 점검할 종목</h2><div class="tabs" id="mk" aria-label="시장"></div><div class="tabs" id="st" aria-label="분류"></div><div class="tabs" id="sc" aria-label="업종"></div>
 <div class="chart" id="pick" hidden></div><div id="lists"></div>
 <footer>정해진 규칙(+__TAKE__% / -__STOP__%, 종가 기준)과 과거 통계를 보여 줄 뿐 매수·매도 권유가 아닙니다. 수수료와 세금(매도 0.2%)은 빠져 있습니다.</footer></main>
 
@@ -335,9 +350,11 @@ h.append(el("span",x.rule===1?"u":x.rule===-1?"d":"m",res),el("span","",`다음�
 function mkButtons(){$("mk").replaceChildren(...["전체","코스닥","코스피"].map(m=>{const e=el("button","",m);e.setAttribute("aria-pressed",mk===m);e.onclick=()=>{mk=m;draw()};return e}))}
 // ===== 중간 점검 화면 =====
 const BL=R.buckets;
+let sc="";const TC=t=>t==="상승"?"u":t==="하락"?"d":"m";
 function refText(x){const r=x.ref;if(!r||!r.n)return"과거 비슷한 종목 없음";return `과거 비슷한 ${r.n}개 → 5일 뒤 ${pct(r.mean)} (오른 ${r.up.toFixed(0)}%)`}
 function miniCard(x){const b=el("button","mini"),sel=pick&&pick.code===x.code&&pick.list===x.list;if(sel)b.classList.add("sel");
 const top=el("div","mt");top.append(el("span","mn",x.name),el("span",cls(x.now),pct(x.now)));
+const tg=el("div","tags");tg.append(el("span","sec",x.sector||"분류 없음"));if(x.flow)tg.append(el("span","tb "+TC(x.trend)+(x.flow.endsWith("전환")?" turn":""),x.flow));
 const w=160,h=50,pts=[0,...x.days],lo=Math.min(-R.stop-1,...pts),hi=Math.max(R.take+1,...pts),xx=i=>6+(w-12)*i/R.check,yy=v=>4+(h-8)*(1-(v-lo)/(hi-lo));
 const ms=sv("svg",{viewBox:`0 0 ${w} ${h}`,"aria-hidden":"true"});ms.append(sv("line",{x1:0,x2:w,y1:yy(0),y2:yy(0),stroke:"var(--zero)","stroke-dasharray":"3 3"}));
 [[R.take,"var(--take)"],[-R.stop,"var(--stop)"]].forEach(([v,c])=>ms.append(sv("line",{x1:0,x2:w,y1:yy(v),y2:yy(v),stroke:c,"stroke-dasharray":"1 3"})));
@@ -348,7 +365,7 @@ const dn=el("div","dn mid");for(let i=0;i<R.check;i++){const d=el("div");d.appen
 const pr=el("div","hl");pr.textContent=`${Math.round(x.price).toLocaleString("ko-KR")} → ${Math.round(x.cur).toLocaleString("ko-KR")}원`;
 const fl=el("div","flags");(x.flags||[]).forEach(f=>fl.append(el("span","flag "+f[0],f[1])));
 const rf=el("div","ref");rf.append(el("span","",refText(x)));if(x.ref&&x.ref.n)rf.firstChild.className=cls(x.ref.mean);
-rf.title=`같은 분류, ${x.t}일째 ${BL[x.bucket]} 구간이던 과거 종목`;b.append(top,ms,dn,pr,fl,rf);b.setAttribute("aria-label",`${x.name} 지금 ${pct(x.now)}, 일봉 차트 열기`);
+rf.title=`같은 분류, ${x.t}일째 ${BL[x.bucket]} 구간이던 과거 종목`;b.append(top,tg,ms,dn,pr,fl,rf);b.setAttribute("aria-label",`${x.name} 지금 ${pct(x.now)}, 일봉 차트 열기`);
 b.onclick=()=>{pick={code:x.code,list:x.list};draw();const pb=$("pick");if(pb.scrollIntoView)pb.scrollIntoView({behavior:"smooth",block:"start"})};return b}
 function heat(){const t=+$("ht").dataset.t||1;$("ht").replaceChildren(...[1,2].map(d=>{const e=el("button","",`${d}일째 기준`);e.setAttribute("aria-pressed",t===d);e.onclick=()=>{$("ht").dataset.t=d;draw()};return e}));
 const b=head($("heat"),["분류",...BL.map(x=>`${t}일째 ${x}`)]);const keys=[...ORDER,"all"];
@@ -358,14 +375,23 @@ td.append(el("b","",pct(c.mean)),el("small","",`${c.n}개 · 오른 ${c.up.toFix
 function draw(){mkButtons();heat();
 const rows=R.rows.filter(ok),here=ORDER.filter(s=>rows.some(x=>x.stage===s));if(st!=="전체"&&!here.includes(st))st="전체";
 $("st").replaceChildren(...["전체",...here].map(s=>{const e=el("button","",s==="전체"?`전체 ${rows.length}`:`${NAMES[s]} ${rows.filter(x=>x.stage===s).length}`);e.setAttribute("aria-pressed",st===s);e.onclick=()=>{st=s;draw()};return e}));
-const shown=rows.filter(x=>st==="전체"||x.stage===st);const px=pick&&shown.find(r=>r.code===pick.code&&r.list===pick.list);
+const byStage=rows.filter(x=>st==="전체"||x.stage===st),secCount={};byStage.forEach(x=>secCount[x.sector]=(secCount[x.sector]||0)+1);
+const secs=Object.keys(secCount).sort((a,c)=>(a==="분류 없음")-(c==="분류 없음")||secCount[c]-secCount[a]||a.localeCompare(c,"ko"));if(sc&&!secCount[sc])sc="";
+$("sc").replaceChildren(...[["",`모든 업종 ${byStage.length}`],...secs.map(t=>[t,`${t} ${secCount[t]}`])].map(([t,lab])=>{const e=el("button","",lab);e.setAttribute("aria-pressed",sc===t);e.onclick=()=>{sc=t;draw()};return e}));
+const shown=byStage.filter(x=>!sc||x.sector===sc);const px=pick&&shown.find(r=>r.code===pick.code&&r.list===pick.list);
 if(px){candleChart($("pick"),px)}else{$("pick").hidden=true;$("pick").replaceChildren()}
 const box=$("lists");box.replaceChildren();if(!R.lists.length){box.append(el("div","chart empty","지금 1~2거래일째인 목록이 없습니다. 스캐너가 장 마감 뒤 목록을 저장하면 다음 거래일부터 여기에 나옵니다."));return}
 R.lists.forEach(L=>{const g=shown.filter(x=>x.list===L.day);const sec=el("section","chart");
 sec.append(el("h3","",`${L.day} 목록 · ${L.t}일째${L.live?" (장중)":""} · ${g.length}종목`));
 const cnt=(f)=>g.filter(f).length;sec.append(el("p","cap",`지금 익절선 위 ${cnt(x=>x.now>=R.take)} · 오름 ${cnt(x=>x.now>0&&x.now<R.take)} · 내림 ${cnt(x=>x.now<=0&&x.now>-R.stop)} · 손절선 아래 ${cnt(x=>x.now<=-R.stop)} · 지금까지 평균 ${pct(avg(g.map(x=>x.now)))}`));
-ORDER.forEach(s=>{const gs=g.filter(x=>x.stage===s).sort((a,c)=>c.now-a.now);if(!gs.length)return;sec.append(el("h4","",`${NAMES[s]} ${gs.length} · 평균 ${pct(avg(gs.map(x=>x.now)))}`));
-const grid=el("div","minis");gs.forEach(x=>grid.append(miniCard(x)));sec.append(grid)});box.append(sec)})}
+ORDER.forEach(s=>{const gs=g.filter(x=>x.stage===s);if(!gs.length)return;sec.append(el("h4","",`${NAMES[s]} ${gs.length} · 평균 ${pct(avg(gs.map(x=>x.now)))}`));
+// 분류 안에서 업종별로 묶기: 2종목 이상인 업종은 따로, 1종목뿐인 업종은 '그 밖의 업종'으로
+const by={};gs.forEach(x=>(by[x.sector]=by[x.sector]||[]).push(x));
+const multi=Object.entries(by).filter(([k,v])=>v.length>=2&&k!=="분류 없음").sort((a,c)=>c[1].length-a[1].length||avg(c[1].map(x=>x.now))-avg(a[1].map(x=>x.now)));
+const rest=Object.entries(by).filter(([k,v])=>v.length<2||k==="분류 없음").flatMap(([k,v])=>v);
+const grp=(title,list)=>{const sub=el("div","sg");const hd=el("h5","",title+" ");hd.append(el("span",cls(avg(list.map(x=>x.now))),`평균 ${pct(avg(list.map(x=>x.now)))}`),el("span","sgn",` · 오름 ${list.filter(x=>x.now>0).length}/${list.length}`));
+const grid=el("div","minis");list.sort((a,c)=>c.now-a.now).forEach(x=>grid.append(miniCard(x)));sub.append(hd,grid);sec.append(sub)};
+multi.forEach(([k,v])=>grp(`${k} ${v.length}`,v));if(rest.length)grp(multi.length?`그 밖의 업종 ${rest.length}`:`업종별 ${rest.length}`,rest)});box.append(sec)})}
 $("sub").textContent=R.updated;draw();
 let rw=0;addEventListener("resize",()=>{clearTimeout(rw);rw=setTimeout(draw,200)});
 </script></body></html>

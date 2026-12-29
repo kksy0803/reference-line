@@ -16,6 +16,7 @@ MA20_RECENT = 5       # 20일선: 최근 며칠 안에 종가가 처음 돌파�
 MA20_QUIET = 20       # 20일선: 돌파하기 전 며칠 동안 종가가 한 번도 선 위에 마감하지 않았어야 하는가
 MA20_KEEP = False     # 20일선: True면 오늘 종가도 20일선 위에 있는 종목만
 
+CHART_DAYS = 20      # 카드 차트: 모든 분류를 최근 며칠(거래일)로 보여 줄 것인가
 TREND_DAYS = 20      # 추세: 최근 며칠 안의 몸통 고점·저점(꼬리 제외)으로 볼 것인가 (이전 추세는 그 앞 같은 길이)
 PIVOT = 2            # 추세: 앞뒤 며칠보다 높으면 고점, 낮으면 저점으로 볼 것인가
 FLAT = 0.5           # 추세: 두 고점(저점) 차이가 이 % 이내면 수평으로 보고 '변동'으로 판단
@@ -129,17 +130,22 @@ def naver_industry():
     """네이버 증권 업종 목록 → 업종마다 속한 종목. {종목코드: 업종 이름}
     2026년 11월 네이버 증권 개편으로 예전 페이지(finance.naver.com/sise/sise_group)는 새 사이트로 넘어가므로
     새 사이트 화면이 쓰는 JSON(m.stock.naver.com/api/stocks/industry)을 읽습니다."""
-    res = requests.get(API, headers=JSON_HEAD)
-    print(f"  네이버 업종 목록: HTTP {res.status_code}, {len(res.content):,}바이트, 앞부분 {res.text[:150]!r}")
-    res.raise_for_status()
     groups = {}
-    for d in walk(res.json()):
-        no = next((str(d[k]) for k in ID_KEYS if str(d.get(k, "")).isdigit()), None)
-        name = next((d[k].strip() for k in NAME_KEYS if isinstance(d.get(k), str) and d[k].strip()), None)
-        if no and name and not re.fullmatch(r"\d{6}", no):          # 6자리면 종목코드이므로 제외
-            groups.setdefault(no, name)
+    for page in range(1, 6):                         # 업종 목록도 100개씩 나뉘어 있으므로 끝까지 넘김
+        res = requests.get(API, params={"page": page, "pageSize": 100}, headers=JSON_HEAD)
+        if page == 1:
+            print(f"  네이버 업종 목록: HTTP {res.status_code}, {len(res.content):,}바이트, 앞부분 {res.text[:150]!r}")
+        res.raise_for_status()
+        before = len(groups)
+        for d in walk(res.json()):
+            no = next((str(d[k]) for k in ID_KEYS if str(d.get(k, "")).isdigit()), None)
+            name = next((d[k].strip() for k in NAME_KEYS if isinstance(d.get(k), str) and d[k].strip()), None)
+            if no and name and not re.fullmatch(r"\d{6}", no):      # 6자리면 종목코드이므로 제외
+                groups.setdefault(no, name)
+        if len(groups) == before:
+            break
     def members(no):
-        codes = set()
+        seen = set()
         for page in range(1, 31):                    # 100종목씩, 새 종목이 안 나올 때까지
             for attempt in range(3):
                 try:
@@ -149,12 +155,13 @@ def naver_industry():
                 except Exception:
                     time.sleep(1 + attempt)
             else:
-                return no, codes
-            got = set(re.findall(r'"(\d{6})"', r.text)) & set(INFO)
-            if not got - codes:
+                return no, seen & set(INFO)
+            got = (set(re.findall(r'"\w*[cC]ode"\s*:\s*"(\d{6})"', r.text))      # itemCode 같은 '코드' 필드
+                   or set(re.findall(r'"(\d{6})"', r.text)))                      # 없으면 6자리 문자열 전부
+            if not got - seen:                       # 새 종목코드가 더 안 나오면 끝
                 break
-            codes |= got
-        return no, codes
+            seen |= got
+        return no, seen & set(INFO)
     found = {}
     with ThreadPoolExecutor(max_workers=6) as pool:
         for no, codes in pool.map(members, groups):
@@ -401,7 +408,7 @@ for stock_code, df in data.items():
     found = current_stage(df)
     if found:
         stage, ref, above = found
-        start = max(0, ref - 8)
+        start = max(0, len(df) - CHART_DAYS)          # 차트는 최근 20거래일 (기준봉이 그보다 앞이면 차트 밖)
         items.append({**base, "stage": stage, "line": float(c.iloc[ref]), "above": float(above),
                       "wait": len(df) - 1 - ref, "refDay": df.index[ref].strftime("%m/%d"),
                       "bars": ohlcv.iloc[start:].values.tolist(), "ref": ref - start})
@@ -409,14 +416,14 @@ for stock_code, df in data.items():
     touched = touch_long_line(df)
     if touched:
         line, past_high = touched
-        show = QUIET_DAYS + 1
+        show = CHART_DAYS
         items.append({**base, "stage": "long", "line": float(line[-1]), "above": float((c.iloc[-1] / line[-1] - 1) * 100),
                       "pastHigh": past_high, "bars": ohlcv.iloc[-show:].values.tolist(),
                       "ma": [round(float(x), 2) for x in line[-show:]]})
     crossed = cross_ma20(df)
     if crossed:
         b, line = crossed
-        show = MA20_QUIET + MA20_RECENT + 5
+        show = CHART_DAYS
         items.append({**base, "stage": "ma20", "line": float(line[-1]), "above": float((c.iloc[-1] / line[-1] - 1) * 100),
                       "crossDay": df.index[b].strftime("%m/%d"), "since": len(df) - 1 - b,
                       "crossAbove": float((c.iloc[b] / line[b] - 1) * 100),
@@ -424,7 +431,7 @@ for stock_code, df in data.items():
                       "ma": [round(float(x), 2) for x in line[-show:]]})
     level = secret_candle(df)
     if level is not None:
-        bars = ohlcv.iloc[-20:].values.tolist()
+        bars = ohlcv.iloc[-CHART_DAYS:].values.tolist()
         items.append({**base, "stage": "secret", "line": float(level), "above": float((c.iloc[-1] / level - 1) * 100),
                       "top": float(c.iloc[-2]), "prevRise": float((c.iloc[-2] / c.iloc[-3] - 1) * 100),
                       "lowOk": bool(df["Low"].iloc[-1] >= level), "bars": bars, "ref": len(bars) - 2})
@@ -505,9 +512,10 @@ s+=`<line x1="${X(i)}" x2="${X(i)}" y1="${y(v[1])}" y2="${y(v[2])}" stroke="${c}
 s+=tlines(x,X,y,{id:"c"+x.code+x.stage,x:L,w:W-R-L+2,h:H+2,t:2});
 s+=`<line x1="${L}" x2="${W-R+2}" y1="${VT+VH}" y2="${VT+VH}" stroke="var(--rule)"/><text x="${W-R+5}" y="${VT+12}" font-size="11" fill="var(--sub)">거래량</text><text x="${W-R+5}" y="${VT+27}" font-size="11" fill="var(--ink)">${shares(b[b.length-1][4])}</text>`;
 if(x.ma)return s+`<polyline points="${x.ma.map((v,i)=>X(i)+","+y(v)).join(" ")}" fill="none" stroke="var(--line)" stroke-width="1.6"/><text x="${W-R+5}" y="${y(x.line)+4}" font-size="11" fill="var(--line)">${Math.round(x.line).toLocaleString()}</text></svg>`;
-s+=`<line x1="${X(x.ref)}" x2="${W-R+2}" y1="${y(x.line)}" y2="${y(x.line)}" stroke="var(--line)" stroke-dasharray="5 3"/><text x="${W-R+5}" y="${y(x.line)+4}" font-size="11" fill="var(--line)">${Math.round(x.line).toLocaleString()}</text>`;
+const r0=Math.max(0,x.ref);
+s+=`<line x1="${x.ref<0?L:X(r0)}" x2="${W-R+2}" y1="${y(x.line)}" y2="${y(x.line)}" stroke="var(--line)" stroke-dasharray="5 3"/><text x="${W-R+5}" y="${y(x.line)+4}" font-size="11" fill="var(--line)">${Math.round(x.line).toLocaleString()}</text>`;
 const m=(i,t)=>`<text x="${Math.max(18,Math.min(X(i),W-R-14))}" y="${Math.max(10,y(b[i][1])-5)}" font-size="11" font-weight="700" text-anchor="middle" fill="var(--ink)">${t}</text>`;
-s+=m(x.ref,x.top?"전일":"기준봉");const z=x.top||x.line*(1+D.rule.above/100);s+=`<line x1="${X(x.ref)}" x2="${W-R+2}" y1="${y(z)}" y2="${y(z)}" stroke="var(--up)" stroke-dasharray="2 3"/>`;return s+"</svg>"}
+s+=x.ref<0?`<text x="${L+2}" y="12" font-size="11" font-weight="700" fill="var(--ink)">◀ 기준봉 ${x.refDay||""} (차트 밖)</text>`:m(x.ref,x.top?"전일":"기준봉");const z=x.top||x.line*(1+D.rule.above/100);s+=`<line x1="${x.ref<0?L:X(r0)}" x2="${W-R+2}" y1="${y(z)}" y2="${y(z)}" stroke="var(--up)" stroke-dasharray="2 3"/>`;return s+"</svg>"}
 function draw(){const q=$("q").value.trim().toLowerCase();$("tabs").replaceChildren(...S.map(s=>{const n=D.items.filter(x=>ok(x)&&x.stage===s[0]).length,e=el("button","",`${s[1]} ${n}`);e.setAttribute("aria-pressed",!q&&s[0]===cur);e.onclick=()=>{cur=s[0];lim=40;sc="";$("q").value="";draw()};return e}));
 const nb=el("button","","이름 목록");nb.setAttribute("aria-pressed",!q&&cur==="names");nb.onclick=()=>{cur="names";sc="";$("q").value="";draw()};$("tabs").prepend(nb);
 const fb=(t,on,f)=>{const e=el("button","",t);e.setAttribute("aria-pressed",on);e.onclick=()=>{f();lim=40;draw()};return e};$("filters").replaceChildren(...["전체","코스닥","코스피"].filter(m=>m==="전체"||D.items.some(x=>x.market===m)).map(m=>fb(m,mk===m,()=>mk=m)),fb("거래대금 10억 이상만",big,()=>big=!big));
