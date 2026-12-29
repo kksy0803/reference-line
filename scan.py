@@ -432,7 +432,8 @@ for stock_code, df in data.items():
     level = secret_candle(df)
     if level is not None:
         bars = ohlcv.iloc[-CHART_DAYS:].values.tolist()
-        items.append({**base, "stage": "secret", "line": float(level), "above": float((c.iloc[-1] / level - 1) * 100),
+        stage = "secretUp" if c.iloc[-1] > c.iloc[-2] else "secretWait"   # 전일 종가를 넘었나: 초과시크릿 / 잠재시크릿
+        items.append({**base, "stage": stage, "line": float(level), "above": float((c.iloc[-1] / level - 1) * 100),
                       "top": float(c.iloc[-2]), "prevRise": float((c.iloc[-2] / c.iloc[-3] - 1) * 100),
                       "lowOk": bool(df["Low"].iloc[-1] >= level), "bars": bars, "ref": len(bars) - 2})
     for item in items[first:]:                       # 추세선을 이 종목 차트의 봉 위치에 맞춤
@@ -440,7 +441,7 @@ for stock_code, df in data.items():
         item["tl"] = {k: [[i - shift, v] for i, v in pts[:2]] + [pts[2]] for k, pts in trend_lines.items()}
 items.sort(key=lambda x: abs(x["above"]))            # 기준선에 가까운 순서
 
-labels = {"buy": "첫 돌파 (2% 이내)", "over": "첫 돌파 (2% 초과)", "near": "돌파 직전", "long": "세력선", "secret": "시크릿", "ma20": "20일선 돌파"}
+labels = {"buy": "첫 돌파 (2% 이내)", "over": "첫 돌파 (2% 초과)", "near": "돌파 직전", "long": "세력선", "secretUp": "초과시크릿", "secretWait": "잠재시크릿", "ma20": "20일선 돌파"}
 print(f"기준일 {last_day.date()}")
 for key, label in labels.items():
     found = pd.Series([x["sector"] for x in items if x["stage"] == key], dtype=object).value_counts()
@@ -488,7 +489,8 @@ const S=[["buy",`첫 돌파 ${D.rule.above}% 이내`,`기준봉 이후 처음으
 ["over",`첫 돌파 ${D.rule.above}% 초과`,`처음으로 기준선을 넘었지만, 이미 ${D.rule.above}%보다 높이 올라간 종목입니다.`],
 ["near","돌파 직전",`아직 종가가 한 번도 기준선을 넘지 못했고, 기준선까지 ${D.rule.near}% 이내로 남은 종목입니다.`],
 ["long","세력선",`최근 ${D.rule.quiet}거래일 동안 ${D.rule.ma}일선을 넘지 않았거나 ${D.rule.cross}% 이내로만 걸쳤다가, 오늘 새로 ${D.rule.ma}일선에 닿은 종목입니다.`],
-["secret","시크릿",`전일 ${D.rule.secret}% 이상 오른 양봉의 몸통 위쪽 1/3 지점보다 위에 오늘 캔들의 몸통이 있는 종목입니다.`],
+["secretUp","초과시크릿",`전일 ${D.rule.secret}% 이상 오른 양봉의 몸통 위쪽 1/3 지점보다 위에 오늘 캔들의 몸통이 있고, 지금 가격이 전일 종가를 넘은 종목입니다.`],
+["secretWait","잠재시크릿",`전일 ${D.rule.secret}% 이상 오른 양봉의 몸통 위쪽 1/3 지점보다 위에 오늘 캔들의 몸통이 있지만, 아직 전일 종가를 넘지 못한 종목입니다.`],
 ["ma20",`${D.rule.ma20}일선 돌파`,`최근 ${D.rule.ma20recent}거래일 안에 종가가 ${D.rule.ma20}일선을 돌파했고, 그 전 ${D.rule.ma20quiet}거래일 동안은 한 번도 ${D.rule.ma20}일선 위에서 마감하지 않은 종목입니다.${D.rule.ma20keep?" 오늘 종가도 선 위에 있는 종목만 보여 줍니다.":""}`]];
 const $=id=>document.getElementById(id),won=n=>Math.round(n).toLocaleString("ko-KR")+"원",pct=n=>(n>0?"+":"")+n.toFixed(1)+"%";
 let mk="전체",big=false,lim=40,sc="",tr="";const ok0=x=>(mk==="전체"||x.market===mk)&&(!big||x.money>=1e9),isTr=(x,t)=>(x.flow||x.trend)===t,ok=x=>ok0(x)&&(!tr||isTr(x,tr));

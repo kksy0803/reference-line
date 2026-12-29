@@ -29,7 +29,7 @@ TREND_DAYS = 20      # 추세: 최근 며칠 안의 몸통 고점·저점(꼬리
 PIVOT = 2            # 추세: 앞뒤 며칠보다 높으면 고점, 낮으면 저점으로 볼 것인가
 FLAT = 0.5           # 추세: 두 고점(저점) 차이가 이 % 이내면 수평으로 보고 '변동'으로 판단
 
-NAMES = {"buy": "첫 돌파 2% 이내", "over": "첫 돌파 2% 초과", "near": "돌파 직전", "long": "세력선", "secret": "시크릿", "ma20": "20일선 돌파"}
+NAMES = {"buy": "첫 돌파 2% 이내", "over": "첫 돌파 2% 초과", "near": "돌파 직전", "long": "세력선", "secretUp": "초과시크릿", "secretWait": "잠재시크릿", "ma20": "20일선 돌파", "secret": "시크릿(구분 전)"}
 CHART_URL = "https://fchart.stock.naver.com/sise.nhn"
 _local = threading.local()
 
@@ -302,6 +302,19 @@ def build_site(lists, bars, calendar):
     print(f"결과 추적 사이트: 날짜 화면 {len(keep)}개 ({SITE}/)")
 
 
+def split_secret(lists, bars):
+    """예전 목록의 '시크릿'을 목록에 나온 날 종가와 전일 종가로 나눔: 넘었으면 초과시크릿, 아니면 잠재시크릿"""
+    for d, t in lists.items():
+        day = pd.Timestamp(d)
+        for idx in t.index[t["stage"] == "secret"]:
+            df = bars.get(str(t.at[idx, "code"]).zfill(6))
+            if df is None or day not in df.index or df.index.get_loc(day) < 1:
+                continue                                      # 주가가 없으면 '시크릿(구분 전)'으로 남김
+            i = df.index.get_loc(day)
+            c = df["Close"].to_numpy()
+            t.at[idx, "stage"] = "secretUp" if c[i] > c[i - 1] else "secretWait"
+
+
 def main():
     files = sorted(glob.glob("history/*.csv"))
     files = [f for f in files if re.fullmatch(r"\d{4}-\d{2}-\d{2}", os.path.basename(f)[:-4])]
@@ -317,6 +330,7 @@ def main():
         bars = dict(zip(codes, pool.map(load, codes)))
     print(f"주가 받기 {time.time() - t0:.0f}초 (실패 {sum(v is None for v in bars.values())}종목)", flush=True)
     calendar = max((df.index for df in bars.values() if df is not None), key=len, default=pd.DatetimeIndex([]))
+    split_secret(lists, bars)
     build_site(lists, bars, calendar)
     return summary({d: lists[d] for d in todo}, bars, calendar)
 
@@ -427,8 +441,8 @@ tbody tr:last-child td{border-bottom:0}.u{color:var(--up)}.d{color:var(--down)}.
 .tag{display:inline-block;padding:1px 8px;border-radius:999px;font-size:13px;font-weight:700;border:1px solid var(--rule)}.tag.ing{background:var(--warn);color:var(--warnink);border-color:transparent}
 .note{color:var(--sub);font-size:13px;margin:8px 0 0}footer{color:var(--sub);font-size:13px;margin-top:26px;border-top:1px solid var(--rule);padding-top:12px}
 td small{color:var(--sub);font-size:12px;margin-left:4px}
-:root{--s1:#257de0;--s2:#f47230;--s3:#00b894;--s4:#f2a600;--s5:#ee7fac;--s6:#008a17;--take:#ec4647;--stop:#257de0;--none:#c3cad1;--grid:#e8ecf0;--zero:#8a96a3}
-@media(prefers-color-scheme:dark){:root{--s1:#338ced;--s2:#e76624;--s3:#00a888;--s4:#d28e05;--s5:#e24d8b;--s6:#0aac23;--take:#eb6263;--stop:#338ced;--none:#4a5561;--grid:#2a333d;--zero:#6c7884}}
+:root{--s1:#257de0;--s2:#f47230;--s3:#00b894;--s4:#f2a600;--s5:#ee7fac;--s6:#008a17;--s7:#6a4ce2;--take:#ec4647;--stop:#257de0;--none:#c3cad1;--grid:#e8ecf0;--zero:#8a96a3}
+@media(prefers-color-scheme:dark){:root{--s1:#338ced;--s2:#e76624;--s3:#00a888;--s4:#d28e05;--s5:#e24d8b;--s6:#0aac23;--s7:#9887ef;--take:#eb6263;--stop:#338ced;--none:#4a5561;--grid:#2a333d;--zero:#6c7884}}
 .chart{background:var(--card);border:1px solid var(--rule);border-radius:10px;padding:12px 12px 6px;margin:0 0 12px;position:relative}
 .chart h3{font-size:15px;margin:0 0 2px}.chart .cap{color:var(--sub);font-size:13px;margin:0 0 6px}
 .legend{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:13px;color:var(--sub);margin:4px 0 6px}.legend span{display:inline-flex;align-items:center;gap:6px}
@@ -456,7 +470,7 @@ __BODY__
 <script>
 
 const R=__DATA__,N=R.days,TD=R.trendDays||20,$=id=>document.getElementById(id);
-const NAMES={buy:"첫 돌파 2% 이내",over:"첫 돌파 2% 초과",near:"돌파 직전",long:"세력선",secret:"시크릿",ma20:"20일선 돌파"};const ORDER=Object.keys(NAMES);
+const NAMES={buy:"첫 돌파 2% 이내",over:"첫 돌파 2% 초과",near:"돌파 직전",long:"세력선",secretUp:"초과시크릿",secretWait:"잠재시크릿",ma20:"20일선 돌파",secret:"시크릿(구분 전)"};const ORDER=Object.keys(NAMES);
 let mk="전체",st="전체",tf="";
 const FLOWS=["상승 전환","변동 후 상승","상승 지속","하락 후 변동","변동 지속","상승 후 변동","하락 지속","변동 후 하락","하락 전환","상승","변동","하락"];
 const TC=t=>t==="상승"?"u":t==="하락"?"d":"m",flowOf=x=>x.flow||x.trend||"";
@@ -487,8 +501,8 @@ function head(t,cols){const tr=el("tr");cols.forEach((c,i)=>tr.append(el("th",i=
 function statRow(b,label,s){const tr=el("tr");tr.append(el("td","l",label),el("td","",String(s.n)),cell(s.mean),el("td","",s.win==null?"-":s.win.toFixed(0)+"%"),cell(s.hi),cell(s.lo),
 el("td","",s.n?`${s.take} (${(s.take/s.n*100).toFixed(0)}%)`:"-"),el("td","",s.n?`${s.stop} (${(s.stop/s.n*100).toFixed(0)}%)`:"-"));b.append(tr)}
 const statCols=["분류","건수",`${N}일 뒤 평균`,`${N}일 뒤 오른 비율`,"주간 최고 평균","주간 최저 평균",`+${R.take}% 먼저`,`-${R.stop}% 먼저`];
-const SHORT={buy:"돌파↓2%",over:"돌파↑2%",near:"직전",long:"세력선",secret:"시크릿",ma20:"20일선"};
-const COLOR={buy:"var(--s1)",over:"var(--s2)",near:"var(--s3)",long:"var(--s4)",secret:"var(--s5)",ma20:"var(--s6)"};
+const SHORT={buy:"돌파↓2%",over:"돌파↑2%",near:"직전",long:"세력선",secretUp:"초과시크릿",secretWait:"잠재시크릿",ma20:"20일선",secret:"시크릿"};
+const COLOR={buy:"var(--s1)",over:"var(--s2)",near:"var(--s3)",long:"var(--s4)",secretUp:"var(--s5)",secretWait:"var(--s7)",ma20:"var(--s6)",secret:"var(--none)"};
 const SVG="http://www.w3.org/2000/svg";function sv(t,a,txt){const e=document.createElementNS(SVG,t);for(const k in a)e.setAttribute(k,a[k]);if(txt!=null)e.textContent=txt;return e}
 function niceTicks(lo,hi){const span=hi-lo||1,raw=span/4,mag=Math.pow(10,Math.floor(Math.log10(raw))),step=[1,2,2.5,5,10].map(x=>x*mag).find(x=>span/x<=5);const a=Math.floor(lo/step)*step,b=Math.ceil(hi/step)*step,t=[];for(let v=a;v<=b+step/2;v+=step)t.push(Math.round(v*100)/100);return t}
 function pathSeries(rows,k){return ORDER.map(s=>{const g=rows.filter(x=>x.stage===s&&!x.missing&&x.days.length>=k);if(!g.length||!k)return null;

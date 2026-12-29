@@ -81,6 +81,7 @@ def main():
     with ThreadPoolExecutor(max_workers=12) as pool:
         bars = dict(zip(codes, pool.map(load_live, codes)))
     print(f"주가 받기 {time.time() - t0:.0f}초 (실패 {sum(v is None for v in bars.values())}종목)", flush=True)
+    T.split_secret(lists, bars)                                # 예전 '시크릿'을 초과시크릿/잠재시크릿으로
 
     # 1) 과거 비교: (분류, t일째, 구간) → 5일 뒤 평균, 오른 비율
     acc = {}
@@ -199,8 +200,8 @@ tbody tr:last-child td{border-bottom:0}.u{color:var(--up)}.d{color:var(--down)}.
 .tag{display:inline-block;padding:1px 8px;border-radius:999px;font-size:13px;font-weight:700;border:1px solid var(--rule)}.tag.ing{background:var(--warn);color:var(--warnink);border-color:transparent}
 .note{color:var(--sub);font-size:13px;margin:8px 0 0}footer{color:var(--sub);font-size:13px;margin-top:26px;border-top:1px solid var(--rule);padding-top:12px}
 td small{color:var(--sub);font-size:12px;margin-left:4px}
-:root{--s1:#257de0;--s2:#f47230;--s3:#00b894;--s4:#f2a600;--s5:#ee7fac;--s6:#008a17;--take:#ec4647;--stop:#257de0;--none:#c3cad1;--grid:#e8ecf0;--zero:#8a96a3}
-@media(prefers-color-scheme:dark){:root{--s1:#338ced;--s2:#e76624;--s3:#00a888;--s4:#d28e05;--s5:#e24d8b;--s6:#0aac23;--take:#eb6263;--stop:#338ced;--none:#4a5561;--grid:#2a333d;--zero:#6c7884}}
+:root{--s1:#257de0;--s2:#f47230;--s3:#00b894;--s4:#f2a600;--s5:#ee7fac;--s6:#008a17;--s7:#6a4ce2;--take:#ec4647;--stop:#257de0;--none:#c3cad1;--grid:#e8ecf0;--zero:#8a96a3}
+@media(prefers-color-scheme:dark){:root{--s1:#338ced;--s2:#e76624;--s3:#00a888;--s4:#d28e05;--s5:#e24d8b;--s6:#0aac23;--s7:#9887ef;--take:#eb6263;--stop:#338ced;--none:#4a5561;--grid:#2a333d;--zero:#6c7884}}
 .chart{background:var(--card);border:1px solid var(--rule);border-radius:10px;padding:12px 12px 6px;margin:0 0 12px;position:relative}
 .chart h3{font-size:15px;margin:0 0 2px}.chart .cap{color:var(--sub);font-size:13px;margin:0 0 6px}
 .legend{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:13px;color:var(--sub);margin:4px 0 6px}.legend span{display:inline-flex;align-items:center;gap:6px}
@@ -245,7 +246,7 @@ td.hc{text-align:center;vertical-align:middle;min-width:96px}td.hc b{display:blo
 
 
 const R=__DATA__,N=R.days,$=id=>document.getElementById(id);
-const NAMES={buy:"첫 돌파 2% 이내",over:"첫 돌파 2% 초과",near:"돌파 직전",long:"세력선",secret:"시크릿",ma20:"20일선 돌파"};const ORDER=Object.keys(NAMES);
+const NAMES={buy:"첫 돌파 2% 이내",over:"첫 돌파 2% 초과",near:"돌파 직전",long:"세력선",secretUp:"초과시크릿",secretWait:"잠재시크릿",ma20:"20일선 돌파",secret:"시크릿(구분 전)"};const ORDER=Object.keys(NAMES);
 let mk="전체",st="전체";
 const ok=x=>mk==="전체"||x.market===mk,pct=v=>{if(v==null)return"-";const r=Math.round(v*10)/10;return(r>0?"+":"")+(r===0?"0.0":r.toFixed(1))+"%"},cls=v=>v==null?"m":v>0?"u":v<0?"d":"";
 const avg=a=>a.length?a.reduce((s,v)=>s+v,0)/a.length:null;
@@ -257,8 +258,8 @@ function head(t,cols){const tr=el("tr");cols.forEach((c,i)=>tr.append(el("th",i=
 function statRow(b,label,s){const tr=el("tr");tr.append(el("td","l",label),el("td","",String(s.n)),cell(s.mean),el("td","",s.win==null?"-":s.win.toFixed(0)+"%"),cell(s.hi),cell(s.lo),
 el("td","",s.n?`${s.take} (${(s.take/s.n*100).toFixed(0)}%)`:"-"),el("td","",s.n?`${s.stop} (${(s.stop/s.n*100).toFixed(0)}%)`:"-"));b.append(tr)}
 const statCols=["분류","건수",`${N}일 뒤 평균`,`${N}일 뒤 오른 비율`,"주간 최고 평균","주간 최저 평균",`+${R.take}% 먼저`,`-${R.stop}% 먼저`];
-const SHORT={buy:"돌파↓2%",over:"돌파↑2%",near:"직전",long:"세력선",secret:"시크릿",ma20:"20일선"};
-const COLOR={buy:"var(--s1)",over:"var(--s2)",near:"var(--s3)",long:"var(--s4)",secret:"var(--s5)",ma20:"var(--s6)"};
+const SHORT={buy:"돌파↓2%",over:"돌파↑2%",near:"직전",long:"세력선",secretUp:"초과시크릿",secretWait:"잠재시크릿",ma20:"20일선",secret:"시크릿"};
+const COLOR={buy:"var(--s1)",over:"var(--s2)",near:"var(--s3)",long:"var(--s4)",secretUp:"var(--s5)",secretWait:"var(--s7)",ma20:"var(--s6)",secret:"var(--none)"};
 const SVG="http://www.w3.org/2000/svg";function sv(t,a,txt){const e=document.createElementNS(SVG,t);for(const k in a)e.setAttribute(k,a[k]);if(txt!=null)e.textContent=txt;return e}
 function niceTicks(lo,hi){const span=hi-lo||1,raw=span/4,mag=Math.pow(10,Math.floor(Math.log10(raw))),step=[1,2,2.5,5,10].map(x=>x*mag).find(x=>span/x<=5);const a=Math.floor(lo/step)*step,b=Math.ceil(hi/step)*step,t=[];for(let v=a;v<=b+step/2;v+=step)t.push(Math.round(v*100)/100);return t}
 function pathSeries(rows,k){return ORDER.map(s=>{const g=rows.filter(x=>x.stage===s&&!x.missing&&x.days.length>=k);if(!g.length||!k)return null;
