@@ -9,7 +9,8 @@ NEAR = 2.0            # 기준선까지 몇 % 이내로 남은 종목을 '돌파
 LONG_MA = 240         # 세력선: 며칠 이동평균선을 볼 것인가
 QUIET_DAYS = 60       # 세력선: 어제까지 최근 며칠 동안 조용했어야 하는가
 MAX_CROSS = 2.0       # 세력선: 그동안 고가가 선을 최대 몇 %까지 넘어도 되는가
-SECRET_RISE = 6.0     # 시크릿: 전일 양봉이 몇 % 이상 올랐어야 하는가
+SECRET_RISE = REF_RISE  # 시크릿: 기준봉이 전날보다 몇 % 이상 오른 양봉이어야 하는가 (기준선의 기준봉과 같게)
+SECRET_LOOKBACK = LOOKBACK  # 시크릿: 최근 며칠 안에서 가장 가까운 기준봉을 찾을 것인가
 SECRET_WICK = False   # 시크릿: True면 오늘 아래꼬리(저가)까지 1/3 지점 위에 있어야 함
 MA20 = 20             # 20일선: 며칠 이동평균선인가
 MA20_RECENT = 5       # 20일선: 최근 며칠 안에 종가가 처음 돌파했는가 (오늘 포함)
@@ -306,13 +307,17 @@ def touch_long_line(df):
     return line, float(past.max())
 
 def secret_candle(df):
-    # 전일 큰 양봉의 위쪽 1/3 위에 오늘 캔들이 있는지 확인
+    # 기준봉(최근 30거래일 안에서 가장 가까운, 5.5% 이상 오른 양봉)의 몸통 위쪽 1/3 위에 오늘 캔들이 있는지 확인
     o, l, c = (df[x].to_numpy(dtype=float) for x in ["Open", "Low", "Close"])
-    if not (c[-2] > o[-2] and (c[-2] / c[-3] - 1) * 100 >= SECRET_RISE):
-        return None                                  # 전일이 6% 이상 오른 양봉이 아님
-    level = c[-2] - (c[-2] - o[-2]) / 3              # 전일 몸통의 위쪽 1/3이 시작되는 가격
-    bottom = l[-1] if SECRET_WICK else min(o[-1], c[-1])       # 오늘 캔들의 아래쪽 끝
-    return level if bottom >= level else None
+    last = len(df) - 1
+    for ref in range(last - 1, max(1, last - SECRET_LOOKBACK) - 1, -1):   # 어제부터 거꾸로 (오늘 봉은 제외)
+        if c[ref] > o[ref] and (c[ref] / c[ref - 1] - 1) * 100 >= SECRET_RISE:
+            break                                    # 가장 가까운 기준봉
+    else:
+        return None                                  # 기간 안에 기준봉이 없음
+    level = c[ref] - (c[ref] - o[ref]) / 3           # 기준봉 몸통의 위쪽 1/3이 시작되는 가격
+    bottom = l[last] if SECRET_WICK else min(o[last], c[last])  # 오늘 캔들의 아래쪽 끝
+    return (level, ref) if bottom >= level else None
 
 def cross_ma20(df):
     # 최근 5일 안에 종가가 20일선을 돌파했고, 그 전 20일 동안 종가가 한 번도 20일선 위에 마감하지 않았는지 확인
@@ -429,15 +434,17 @@ for stock_code, df in data.items():
                       "crossAbove": float((c.iloc[b] / line[b] - 1) * 100),
                       "bars": ohlcv.iloc[-show:].values.tolist(),
                       "ma": [round(float(x), 2) for x in line[-show:]]})
-    level = secret_candle(df)
-    if level is not None:
+    found = secret_candle(df)
+    if found is not None:
+        level, sref = found
         bars = ohlcv.iloc[-CHART_DAYS:].values.tolist()
-        # 오늘 종가가 전일 종가를 넘었나: 넘으면 초과시크릿, 못 넘으면 잠재시크릿
+        # 오늘 종가가 기준봉 종가를 넘었나: 넘으면 초과시크릿, 못 넘으면 잠재시크릿
         # (장중 실행이면 지금 가격으로 임시 분류 → 장 마감 뒤 실행에서 확정 종가로 다시 나뉘고, 목록 저장도 그때만 함)
-        stage = "secretUp" if c.iloc[-1] > c.iloc[-2] else "secretWait"
+        stage = "secretUp" if c.iloc[-1] > c.iloc[sref] else "secretWait"
         items.append({**base, "stage": stage, "line": float(level), "above": float((c.iloc[-1] / level - 1) * 100),
-                      "top": float(c.iloc[-2]), "prevRise": float((c.iloc[-2] / c.iloc[-3] - 1) * 100),
-                      "lowOk": bool(df["Low"].iloc[-1] >= level), "bars": bars, "ref": len(bars) - 2})
+                      "top": float(c.iloc[sref]), "prevRise": float((c.iloc[sref] / c.iloc[sref - 1] - 1) * 100),
+                      "wait": len(df) - 1 - sref, "refDay": df.index[sref].strftime("%m/%d"),
+                      "lowOk": bool(df["Low"].iloc[-1] >= level), "bars": bars, "ref": sref - (len(df) - len(bars))})
     for item in items[first:]:                       # 추세선을 이 종목 차트의 봉 위치에 맞춤
         shift = len(df) - len(item["bars"])
         item["tl"] = {k: [[i - shift, v] for i, v in pts[:2]] + [pts[2]] for k, pts in trend_lines.items()}
@@ -491,8 +498,8 @@ const S=[["buy",`첫 돌파 ${D.rule.above}% 이내`,`기준봉 이후 처음으
 ["over",`첫 돌파 ${D.rule.above}% 초과`,`처음으로 기준선을 넘었지만, 이미 ${D.rule.above}%보다 높이 올라간 종목입니다.`],
 ["near","돌파 직전",`아직 종가가 한 번도 기준선을 넘지 못했고, 기준선까지 ${D.rule.near}% 이내로 남은 종목입니다.`],
 ["long","세력선",`최근 ${D.rule.quiet}거래일 동안 ${D.rule.ma}일선을 넘지 않았거나 ${D.rule.cross}% 이내로만 걸쳤다가, 오늘 새로 ${D.rule.ma}일선에 닿은 종목입니다.`],
-["secretUp","초과시크릿",`전일 ${D.rule.secret}% 이상 오른 양봉의 몸통 위쪽 1/3 지점보다 위에 오늘 캔들의 몸통이 있고, 종가가 전일 종가를 넘은 종목입니다. ${D.note?"지금은 장중이라 지금 가격으로 임시로 나눈 것이고, 장 마감 뒤 갱신에서 확정된 종가로 다시 나뉩니다.":""}`],
-["secretWait","잠재시크릿",`전일 ${D.rule.secret}% 이상 오른 양봉의 몸통 위쪽 1/3 지점보다 위에 오늘 캔들의 몸통이 있지만, 종가가 전일 종가를 넘지 못한 종목입니다. ${D.note?"지금은 장중이라 지금 가격으로 임시로 나눈 것이고, 장 마감 뒤 갱신에서 확정된 종가로 다시 나뉩니다.":""}`],
+["secretUp","초과시크릿",`기준봉(최근 ${D.rule.lookback}거래일 안에서 가장 가까운, ${D.rule.secret}% 이상 오른 양봉)의 몸통 위쪽 1/3 지점보다 위에 오늘 캔들의 몸통이 있고, 종가가 기준봉 종가를 넘은 종목입니다. ${D.note?"지금은 장중이라 지금 가격으로 임시로 나눈 것이고, 장 마감 뒤 갱신에서 확정된 종가로 다시 나뉩니다.":""}`],
+["secretWait","잠재시크릿",`기준봉(최근 ${D.rule.lookback}거래일 안에서 가장 가까운, ${D.rule.secret}% 이상 오른 양봉)의 몸통 위쪽 1/3 지점보다 위에 오늘 캔들의 몸통이 있지만, 종가가 아직 기준봉 종가를 넘지 못한 종목입니다. ${D.note?"지금은 장중이라 지금 가격으로 임시로 나눈 것이고, 장 마감 뒤 갱신에서 확정된 종가로 다시 나뉩니다.":""}`],
 ["ma20",`${D.rule.ma20}일선 돌파`,`최근 ${D.rule.ma20recent}거래일 안에 종가가 ${D.rule.ma20}일선을 돌파했고, 그 전 ${D.rule.ma20quiet}거래일 동안은 한 번도 ${D.rule.ma20}일선 위에서 마감하지 않은 종목입니다.${D.rule.ma20keep?" 오늘 종가도 선 위에 있는 종목만 보여 줍니다.":""}`]];
 const $=id=>document.getElementById(id),won=n=>Math.round(n).toLocaleString("ko-KR")+"원",pct=n=>(n>0?"+":"")+n.toFixed(1)+"%";
 let mk="전체",big=false,lim=40,sc="",tr="";const ok0=x=>(mk==="전체"||x.market===mk)&&(!big||x.money>=1e9),isTr=(x,t)=>(x.flow||x.trend)===t,ok=x=>ok0(x)&&(!tr||isTr(x,tr));
@@ -519,7 +526,7 @@ if(x.ma)return s+`<polyline points="${x.ma.map((v,i)=>X(i)+","+y(v)).join(" ")}"
 const r0=Math.max(0,x.ref);
 s+=`<line x1="${x.ref<0?L:X(r0)}" x2="${W-R+2}" y1="${y(x.line)}" y2="${y(x.line)}" stroke="var(--line)" stroke-dasharray="5 3"/><text x="${W-R+5}" y="${y(x.line)+4}" font-size="11" fill="var(--line)">${Math.round(x.line).toLocaleString()}</text>`;
 const m=(i,t)=>`<text x="${Math.max(18,Math.min(X(i),W-R-14))}" y="${Math.max(10,y(b[i][1])-5)}" font-size="11" font-weight="700" text-anchor="middle" fill="var(--ink)">${t}</text>`;
-s+=x.ref<0?`<text x="${L+2}" y="12" font-size="11" font-weight="700" fill="var(--ink)">◀ 기준봉 ${x.refDay||""} (차트 밖)</text>`:m(x.ref,x.top?"전일":"기준봉");const z=x.top||x.line*(1+D.rule.above/100);s+=`<line x1="${x.ref<0?L:X(r0)}" x2="${W-R+2}" y1="${y(z)}" y2="${y(z)}" stroke="var(--up)" stroke-dasharray="2 3"/>`;return s+"</svg>"}
+s+=x.ref<0?`<text x="${L+2}" y="12" font-size="11" font-weight="700" fill="var(--ink)">◀ 기준봉 ${x.refDay||""} (차트 밖)</text>`:m(x.ref,"기준봉");const z=x.top||x.line*(1+D.rule.above/100);s+=`<line x1="${x.ref<0?L:X(r0)}" x2="${W-R+2}" y1="${y(z)}" y2="${y(z)}" stroke="var(--up)" stroke-dasharray="2 3"/>`;return s+"</svg>"}
 function draw(){const q=$("q").value.trim().toLowerCase();$("tabs").replaceChildren(...S.map(s=>{const n=D.items.filter(x=>ok(x)&&x.stage===s[0]).length,e=el("button","",`${s[1]} ${n}`);e.setAttribute("aria-pressed",!q&&s[0]===cur);e.onclick=()=>{cur=s[0];lim=40;sc="";$("q").value="";draw()};return e}));
 const nb=el("button","","이름 목록");nb.setAttribute("aria-pressed",!q&&cur==="names");nb.onclick=()=>{cur="names";sc="";$("q").value="";draw()};$("tabs").prepend(nb);
 const fb=(t,on,f)=>{const e=el("button","",t);e.setAttribute("aria-pressed",on);e.onclick=()=>{f();lim=40;draw()};return e};$("filters").replaceChildren(...["전체","코스닥","코스피"].filter(m=>m==="전체"||D.items.some(x=>x.market===m)).map(m=>fb(m,mk===m,()=>mk=m)),fb("거래대금 10억 이상만",big,()=>big=!big));
@@ -538,7 +545,7 @@ if(sc)it=it.filter(x=>x.sector===sc);it=it.slice().sort((a,b)=>ord.indexOf(a.sec
 $("what").textContent=q?`검색 결과 ${it.length}개 (분류 탭에 있고 위 필터에 맞는 종목만 나옵니다)`:S.find(s=>s[0]===cur)[2];
 $("list").replaceChildren(...(it.length?it.slice(0,lim).flatMap(x=>{const top=[];if(x.sector!==before){before=x.sector;const e=el("h3","sec",x.sector);e.append(el("small","",cnt[x.sector]+"개"));top.push(e)}const c=el("article"),t=el("div","top"),l=el("div"),h=el("h2"),a=el("a","",x.name);a.href="https://finance.naver.com/item/main.naver?code="+x.code;a.target="_blank";a.rel="noopener";h.append(a);l.append(h,el("span","code",x.code+" · "+x.market+(q?" · "+S.find(s=>s[0]===x.stage)[1]:"")));if(x.trend)l.append(el("span","tb "+TC(x.trend)+(x.turn?" turn":""),x.flow||x.trend));if(x.warn)l.append(el("span","bad",x.warn));
 const p=el("div","price",won(x.price));p.append(el("div",x.change>0?"u":x.change<0?"d":"",pct(x.change)));t.append(l,p);const g=el("div");g.innerHTML=chart(x);const dl=el("dl");
-const f=x.stage==="ma20"?[[`${D.rule.ma20}일선`,won(x.line)],["현재가 위치",pct(x.above)],["돌파일",`${x.crossDay} (${x.since?x.since+"일 전":"오늘"})`],["돌파일 종가",`선보다 ${pct(x.crossAbove)}`],["거래량(20일 평균)",x.vol.toFixed(1)+"배"],["거래대금",eok(x.money)]]:x.ma?[[`${D.rule.ma}일선`,won(x.line)],["현재가 위치",pct(x.above)],[`지난 ${D.rule.quiet}일`,x.pastHigh<0?"닿은 적 없음":`최고 ${pct(x.pastHigh)}`],["거래량(20일 평균)",x.vol.toFixed(1)+"배"],["거래대금",eok(x.money)]]:x.top?[["위쪽 1/3 지점",won(x.line)],["전일 종가",won(x.top)],["전일 상승률",pct(x.prevRise)],[D.note?"전일 종가 대비 (장중)":"전일 종가 대비",`${pct((x.price/x.top-1)*100)} ${x.price>x.top?"넘음":"못 넘음"}`],["아래꼬리",x.lowOk?"1/3 위 유지":"1/3 아래 다녀옴"],["거래량(20일 평균)",x.vol.toFixed(1)+"배"],["거래대금",eok(x.money)]]:[["기준선",won(x.line)],[`+${D.rule.above}% 선`,won(x.line*(1+D.rule.above/100))],["기준선 대비",pct(x.above)],["기준봉",`${x.refDay} (${x.wait}일 전)`],["거래량(20일 평균)",x.vol.toFixed(1)+"배"],["거래대금",eok(x.money)]];if(x.stage!=="near"&&!x.ma&&!x.top)f.push([`+${D.rule.take}% 가격`,won(x.price*(1+D.rule.take/100))],[`-${D.rule.stop}% 가격`,won(x.price*(1-D.rule.stop/100))]);
+const f=x.stage==="ma20"?[[`${D.rule.ma20}일선`,won(x.line)],["현재가 위치",pct(x.above)],["돌파일",`${x.crossDay} (${x.since?x.since+"일 전":"오늘"})`],["돌파일 종가",`선보다 ${pct(x.crossAbove)}`],["거래량(20일 평균)",x.vol.toFixed(1)+"배"],["거래대금",eok(x.money)]]:x.ma?[[`${D.rule.ma}일선`,won(x.line)],["현재가 위치",pct(x.above)],[`지난 ${D.rule.quiet}일`,x.pastHigh<0?"닿은 적 없음":`최고 ${pct(x.pastHigh)}`],["거래량(20일 평균)",x.vol.toFixed(1)+"배"],["거래대금",eok(x.money)]]:x.top?[["기준봉",`${x.refDay} (${pct(x.prevRise)})`],["위쪽 1/3 지점",won(x.line)],["기준봉 종가",won(x.top)],[D.note?"기준봉 종가 대비 (장중)":"기준봉 종가 대비",`${pct((x.price/x.top-1)*100)} ${x.price>x.top?"넘음":"못 넘음"}`],["아래꼬리",x.lowOk?"1/3 위 유지":"1/3 아래 다녀옴"],["거래량(20일 평균)",x.vol.toFixed(1)+"배"],["거래대금",eok(x.money)]]:[["기준선",won(x.line)],[`+${D.rule.above}% 선`,won(x.line*(1+D.rule.above/100))],["기준선 대비",pct(x.above)],["기준봉",`${x.refDay} (${x.wait}일 전)`],["거래량(20일 평균)",x.vol.toFixed(1)+"배"],["거래대금",eok(x.money)]];if(x.stage!=="near"&&!x.ma&&!x.top)f.push([`+${D.rule.take}% 가격`,won(x.price*(1+D.rule.take/100))],[`-${D.rule.stop}% 가격`,won(x.price*(1-D.rule.stop/100))]);
 if(x.trend)f.push(["추세 흐름",(x.trendBefore?`${x.trendBefore} → `:"")+x.trend]);f.forEach(([k,v])=>{const d=el("div");d.append(el("dt","",k),el("dd","",v));dl.append(d)});c.append(t);const bz=[x.industry,x.product].filter(Boolean).join(" · ");if(bz)c.append(el("p","biz",bz));c.append(g,dl);return[...top,c]}):[el("p","none",q?"찾는 종목이 없습니다.":"이 조건에 맞는 종목이 없습니다. 다른 단계나 필터를 눌러 보세요.")]))}
 $("q").oninput=()=>{lim=40;draw()};$("more").onclick=()=>{lim+=40;draw()};draw();
 </script></body></html>
