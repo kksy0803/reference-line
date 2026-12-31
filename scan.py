@@ -5,6 +5,7 @@ REF_RISE = 5.5        # 기준봉: 전날 종가보다 몇 % 이상 오른 양�
 LOOKBACK = 30         # 최근 몇 거래일 안에서 기준봉을 찾을 것인가
 MIN_GAP = 1           # 기준봉과 돌파 사이에 기준선 아래로 마감한 날이 최소 며칠 있어야 하는가
 MAX_ABOVE = 2.0       # 기준선보다 몇 %까지를 '2% 이내'로 나눌 것인가
+REF_MAX_TOP = 5.0     # 기준봉 분류(첫 돌파·시크릿): 오늘 몸통 위끝이 기준봉 종가보다 몇 %를 넘게 높으면 뺄 것인가
 NEAR = 2.0            # 기준선까지 몇 % 이내로 남은 종목을 '돌파 직전'으로 볼 것인가
 LONG_MA = 240         # 세력선: 며칠 이동평균선을 볼 것인가
 QUIET_DAYS = 60       # 세력선: 어제까지 최근 며칠 동안 조용했어야 하는가
@@ -282,6 +283,8 @@ def current_stage(df):
             continue                                 # 어제까지 이미 넘은 기준봉 → 더 이전 것을 찾음
 
         now_above = (c[last] / line - 1) * 100       # 지금 기준선보다 몇 % 높은가
+        if (max(o[last], c[last]) / line - 1) * 100 > REF_MAX_TOP:
+            return None                              # 오늘 몸통 위끝이 기준봉보다 5% 넘게 높음 → 제외
         if now_above > 0:
             if last - ref - 1 < MIN_GAP:
                 continue                             # 바로 다음 날 넘은 기준봉 → 더 이전 것을 찾음
@@ -315,6 +318,8 @@ def secret_candle(df):
             break                                    # 가장 가까운 기준봉
     else:
         return None                                  # 기간 안에 기준봉이 없음
+    if (max(o[last], c[last]) / c[ref] - 1) * 100 > REF_MAX_TOP:
+        return None                                  # 오늘 몸통 위끝이 기준봉보다 5% 넘게 높음 → 제외
     level = c[ref] - (c[ref] - o[ref]) / 3           # 기준봉 몸통의 위쪽 1/3이 시작되는 가격
     bottom = l[last] if SECRET_WICK else min(o[last], c[last])  # 오늘 캔들의 아래쪽 끝
     return (level, ref) if bottom >= level else None
@@ -495,10 +500,10 @@ dt{color:var(--sub);font-size:13px}dd{margin:0;font-weight:600;font-size:14px}.f
 </main><script>
 const D=__DATA__;
 const S=[["buy",`첫 돌파 ${D.rule.above}% 이내`,`기준봉 이후 처음으로 양봉이 기준선을 넘었고, 아직 기준선 가까이에 있는 종목입니다.`],
-["over",`첫 돌파 ${D.rule.above}% 초과`,`처음으로 기준선을 넘었지만, 이미 ${D.rule.above}%보다 높이 올라간 종목입니다.`],
+["over",`첫 돌파 ${D.rule.above}% 초과`,`처음으로 기준선을 넘었지만, 이미 ${D.rule.above}%보다 높이 올라간 종목입니다. 오늘 몸통 위끝이 기준봉 종가보다 ${D.rule.maxTop}% 넘게 높은 종목은 뺍니다.`],
 ["near","돌파 직전",`아직 종가가 한 번도 기준선을 넘지 못했고, 기준선까지 ${D.rule.near}% 이내로 남은 종목입니다.`],
 ["long","세력선",`최근 ${D.rule.quiet}거래일 동안 ${D.rule.ma}일선을 넘지 않았거나 ${D.rule.cross}% 이내로만 걸쳤다가, 오늘 새로 ${D.rule.ma}일선에 닿은 종목입니다.`],
-["secretUp","초과시크릿",`기준봉(최근 ${D.rule.lookback}거래일 안에서 가장 가까운, ${D.rule.secret}% 이상 오른 양봉)의 몸통 위쪽 1/3 지점보다 위에 오늘 캔들의 몸통이 있고, 종가가 기준봉 종가를 넘은 종목입니다. ${D.note?"지금은 장중이라 지금 가격으로 임시로 나눈 것이고, 장 마감 뒤 갱신에서 확정된 종가로 다시 나뉩니다.":""}`],
+["secretUp","초과시크릿",`기준봉(최근 ${D.rule.lookback}거래일 안에서 가장 가까운, ${D.rule.secret}% 이상 오른 양봉)의 몸통 위쪽 1/3 지점보다 위에 오늘 캔들의 몸통이 있고, 종가가 기준봉 종가를 넘은 종목입니다. 오늘 몸통 위끝이 기준봉 종가보다 ${D.rule.maxTop}% 넘게 높은 종목은 뺍니다. ${D.note?"지금은 장중이라 지금 가격으로 임시로 나눈 것이고, 장 마감 뒤 갱신에서 확정된 종가로 다시 나뉩니다.":""}`],
 ["secretWait","잠재시크릿",`기준봉(최근 ${D.rule.lookback}거래일 안에서 가장 가까운, ${D.rule.secret}% 이상 오른 양봉)의 몸통 위쪽 1/3 지점보다 위에 오늘 캔들의 몸통이 있지만, 종가가 아직 기준봉 종가를 넘지 못한 종목입니다. ${D.note?"지금은 장중이라 지금 가격으로 임시로 나눈 것이고, 장 마감 뒤 갱신에서 확정된 종가로 다시 나뉩니다.":""}`],
 ["ma20",`${D.rule.ma20}일선 돌파`,`최근 ${D.rule.ma20recent}거래일 안에 종가가 ${D.rule.ma20}일선을 돌파했고, 그 전 ${D.rule.ma20quiet}거래일 동안은 한 번도 ${D.rule.ma20}일선 위에서 마감하지 않은 종목입니다.${D.rule.ma20keep?" 오늘 종가도 선 위에 있는 종목만 보여 줍니다.":""}`]];
 const $=id=>document.getElementById(id),won=n=>Math.round(n).toLocaleString("ko-KR")+"원",pct=n=>(n>0?"+":"")+n.toFixed(1)+"%";
@@ -556,7 +561,7 @@ in_session = last_day == now.normalize() and now.hour < 16
 payload = {
     "day": f"{last_day:%Y-%m-%d} ({now:%m/%d %H:%M} 갱신)", "total": len(data), "items": items,
     "note": f"{now:%H:%M}에 본 장중 가격입니다. 종가가 정해지면 단계가 바뀔 수 있고, 거래량도 아직 하루치가 아닙니다." if in_session else "",
-    "rule": {"rise": REF_RISE, "lookback": LOOKBACK, "above": MAX_ABOVE, "near": NEAR, "ma": LONG_MA, "quiet": QUIET_DAYS, "cross": MAX_CROSS, "secret": SECRET_RISE, "ma20": MA20, "ma20recent": MA20_RECENT, "ma20quiet": MA20_QUIET, "ma20keep": MA20_KEEP, "take": TAKE_PROFIT, "stop": STOP_LOSS, "trendDays": TREND_DAYS},
+    "rule": {"rise": REF_RISE, "lookback": LOOKBACK, "above": MAX_ABOVE, "near": NEAR, "ma": LONG_MA, "quiet": QUIET_DAYS, "cross": MAX_CROSS, "secret": SECRET_RISE, "maxTop": REF_MAX_TOP, "ma20": MA20, "ma20recent": MA20_RECENT, "ma20quiet": MA20_QUIET, "ma20keep": MA20_KEEP, "take": TAKE_PROFIT, "stop": STOP_LOSS, "trendDays": TREND_DAYS},
 }
 page = PAGE.replace("__DATA__", json.dumps(payload, ensure_ascii=False).replace("<", "\\u003c"))
 os.makedirs("public", exist_ok=True)
