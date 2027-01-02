@@ -1,0 +1,35 @@
+name: 급등주 포착 검증
+
+on:
+  workflow_dispatch:
+    inputs:
+      days:
+        description: "지난 몇 거래일을 볼지 (최대 약 38)"
+        default: "22"
+      rise:
+        description: "당일 고가 기준 상승률 %"
+        default: "15"
+
+permissions:
+  contents: read
+
+jobs:
+  backtest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install pandas numpy yfinance finance-datareader
+      - name: 검증 실행
+        env:
+          BT_DAYS: ${{ github.event.inputs.days }}
+          BT_RISE: ${{ github.event.inputs.rise }}
+        run: python backtest.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: backtest-result
+          path: bt_out/
