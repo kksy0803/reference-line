@@ -1,0 +1,57 @@
+name: 급등 분석
+
+# 장 마감 뒤 그날의 1분봉으로 '급등 전 30분'을 분석해 surge/ (사이트 주소 /surge/)에 저장합니다.
+# - 장중에 10분 안에 10% 넘게 오른 급등을 찾고, 시작 전 30분 동안의 거래량·가격과 '낌새 신호'의 적중률을 계산합니다.
+# - 다 만들면 '스캐너 갱신'을 한 번 실행시켜 사이트에 올립니다.
+# 평일 16:40에 자동으로 돌고, 장 마감 뒤 언제든 직접 눌러도 됩니다. (1분봉은 그날 것만 받을 수 있으므로 그날 안에 실행해야 함)
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "40 7 * * 1-5"      # 한국 시간 16:40
+
+permissions:
+  contents: write               # 급등 분석 화면(surge/)을 저장
+  actions: write                # 다 만든 뒤 '스캐너 갱신'을 실행시키기 위해 필요
+
+concurrency:
+  group: surge                  # 급등 분석끼리만 차례로 실행 (스캐너·결과 추적의 대기 순서를 건드리지 않음)
+  cancel-in-progress: false
+
+jobs:
+  surge:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: pip install pandas requests finance-datareader
+      - run: python -u surge.py
+      - name: 급등 분석 화면 저장
+        id: save
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          [ -d surge ] && git add -A surge           # 휴장일 등으로 아무것도 안 만들었으면 건너뜀
+          if git diff --cached --quiet; then
+            echo "바뀐 내용이 없습니다."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            git commit -m "급등 분석 $(TZ=Asia/Seoul date '+%F %H:%M')"
+            # 다른 실행이 먼저 올렸으면 받아 와서 다시 올립니다. 같은 파일이 겹치면 이번 실행이 만든 것을 우선합니다.
+            # (rebase에서 -X theirs = 지금 올리려는 이번 실행의 커밋 쪽)
+            for try in 1 2 3; do
+              if git pull --rebase -X theirs && git push; then break; fi
+              git rebase --abort 2>/dev/null || true
+              if [ "$try" = 3 ]; then echo "3번 시도했지만 올리지 못했습니다."; exit 1; fi
+              echo "올리기 실패, $((try * 10))초 뒤 다시 시도합니다."
+              sleep $((try * 10))
+            done
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: 사이트에 올리기 (스캐너 갱신 실행)
+        if: steps.save.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run update.yml --ref "${{ github.ref_name }}"
