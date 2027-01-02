@@ -573,7 +573,7 @@ import glob, shutil
 calendar = sorted({d for df in data.values() for d in df.index[-60:]})
 if not in_session:                                # 장 마감 뒤 확정된 화면만 보관
     os.makedirs("archive", exist_ok=True)
-    back = (f'<p class="sub"><a href="../">← 오늘 화면으로</a> · <a href="../middle/">중간 점검</a> · <a href="../track/">결과 추적</a> · '
+    back = (f'<p class="sub"><a href="../">← 오늘 화면으로</a> · <a href="../middle/">중간 점검</a> · <a href="../track/">결과 추적</a> · <a href="../surge/">급등 분석</a> · '
             f'{last_day:%Y-%m-%d} 종가 기준으로 보관한 화면입니다.</p>')
     with open(f"archive/{last_day:%Y-%m-%d}.html", "w", encoding="utf-8") as fh:
         fh.write(page.replace("<!--NAV-->", back))
@@ -609,8 +609,8 @@ else:
 os.makedirs("public/archive", exist_ok=True)
 for path in glob.glob("archive/*.html"):
     shutil.copy(path, "public/archive/")
-nav = '<p class="sub"><a href="middle/">중간 점검 →</a> · <a href="track/">결과 추적 →</a></p>' + nav
-for folder in ("track", "middle"):                           # 결과 추적(track.py)·중간 점검(middle.py)이 만든 사이트를 함께 올림
+nav = '<p class="sub"><a href="middle/">중간 점검 →</a> · <a href="track/">결과 추적 →</a> · <a href="surge/">급등 분석 →</a></p>' + nav
+for folder in ("track", "middle", "surge"):                           # 결과 추적(track.py)·중간 점검(middle.py)·급등 분석(surge.py)이 만든 사이트를 함께 올림
     if os.path.isdir(folder):
         shutil.copytree(folder, f"public/{folder}", dirs_exist_ok=True)
 with open("public/index.html", "w", encoding="utf-8") as f:
